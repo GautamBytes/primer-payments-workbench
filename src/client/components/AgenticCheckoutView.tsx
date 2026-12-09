@@ -10,6 +10,11 @@ import {
   updateAgenticCart
 } from "../api";
 
+function formatEur(minor: number): string {
+  const value = minor / 100;
+  return minor % 100 === 0 ? `€${value.toFixed(0)}` : `€${value.toFixed(2)}`;
+}
+
 export const AgenticCheckoutView: React.FC<{ resetEpoch: number }> = ({ resetEpoch }) => {
   const [data, setData] = useState<AgenticWorkbenchPayload | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -85,10 +90,7 @@ export const AgenticCheckoutView: React.FC<{ resetEpoch: number }> = ({ resetEpo
         setData(res.data.agentic);
       }
       if (res.ok) {
-        setNotice({
-          kind: "info",
-          text: `Cart updated to rev ${res.data.agentic.activeCheckout?.cartRevision} (€${((res.data.agentic.activeCheckout?.amountMinor ?? 0) / 100).toFixed(2)}) while original challenge was open.`
-        });
+        setNotice(null);
       } else {
         setNotice({
           kind: "danger",
@@ -109,7 +111,6 @@ export const AgenticCheckoutView: React.FC<{ resetEpoch: number }> = ({ resetEpo
         setData(res.data.agentic);
       }
       if (!res.ok) {
-        // Error detail is displayed directly inside the checkout status banner (avoid duplicate red banners)
         setNotice(null);
       } else {
         setNotice({
@@ -156,13 +157,61 @@ export const AgenticCheckoutView: React.FC<{ resetEpoch: number }> = ({ resetEpo
     }
   };
 
+  const isReconfirmState =
+    active?.status === "AWAITING_FRESH_CONFIRMATION" ||
+    active?.status === "CART_UPDATED_RECONFIRM_REQUIRED";
+  const isCompleted = active?.status === "COMPLETED";
+  const isExpired = active?.status === "EXPIRED";
+  const isInFlight = active?.status === "PAYMENT_IN_FLIGHT";
+
+  // Single visually clear next valid action at every step of the handoff
+  const nextStepAction: "confirmFresh" | "deliverActive" | "none" = !active
+    ? "none"
+    : isReconfirmState
+      ? "confirmFresh"
+      : active.status === "AWAITING_SHOPPER_ACTION"
+        ? "deliverActive"
+        : "none";
+
+  const alphaView = data?.adapterViews.alpha as
+    | {
+        handoff_state?: string;
+        cart_rev?: number;
+        total_minor?: number;
+        order_ref?: string | null;
+        payment_ref?: string | null;
+      }
+    | null
+    | undefined;
+  const betaView = data?.adapterViews.beta as
+    | {
+        lifecycleStatus?: string;
+        basketSnapshot?: { revision?: number; amountMinor?: number };
+        fulfillment?: { orderId?: string; chargeId?: string } | null;
+      }
+    | null
+    | undefined;
+
+  const parityVerified = Boolean(
+    alphaView &&
+      betaView &&
+      alphaView.handoff_state === betaView.lifecycleStatus &&
+      alphaView.cart_rev === betaView.basketSnapshot?.revision &&
+      alphaView.total_minor === betaView.basketSnapshot?.amountMinor &&
+      (alphaView.order_ref ?? null) === (betaView.fulfillment?.orderId ?? null) &&
+      (alphaView.payment_ref ?? null) === (betaView.fulfillment?.chargeId ?? null)
+  );
+
+  const checkoutChargesCount = active?.order ? 1 : 0;
+  const checkoutOrdersCount = active?.order ? 1 : 0;
+
   return (
     <section aria-label="Agentic Checkout Handoff">
       <div className="toolbar" data-testid="agentic-toolbar">
         <div className="toolbar-group">
           <button
             type="button"
-            className="btn btn-primary"
+            className={`btn ${!active ? "btn-primary" : "btn-subtle"}`}
             data-testid="agent-start-alpha"
             disabled={busy}
             onClick={() => void handleStartAlpha("alpha_intent_studio_001")}
@@ -171,7 +220,7 @@ export const AgenticCheckoutView: React.FC<{ resetEpoch: number }> = ({ resetEpo
           </button>
           <button
             type="button"
-            className="btn"
+            className="btn btn-subtle"
             data-testid="agent-start-beta"
             disabled={busy}
             onClick={() => void handleStartBeta()}
@@ -181,7 +230,7 @@ export const AgenticCheckoutView: React.FC<{ resetEpoch: number }> = ({ resetEpo
           {active && (
             <button
               type="button"
-              className="btn"
+              className="btn btn-subtle"
               data-testid="agent-retry-alpha"
               disabled={busy}
               onClick={() => void handleStartAlpha(active.intentId)}
@@ -219,38 +268,137 @@ export const AgenticCheckoutView: React.FC<{ resetEpoch: number }> = ({ resetEpo
         </div>
       ) : (
         <>
-          {/* Live Status Banner */}
+          {/* Hero Verdict Panel — Leads with €149 → €229, Fresh confirmation required, and 0 charges */}
           <div
-            className={`banner ${
-              active.status === "COMPLETED"
+            className={`hero-verdict ${
+              isCompleted
                 ? "success"
-                : active.status === "AWAITING_FRESH_CONFIRMATION" ||
-                    active.status === "CART_UPDATED_RECONFIRM_REQUIRED" ||
-                    active.status === "EXPIRED"
+                : isReconfirmState || isExpired
                   ? "danger"
                   : "info"
             }`}
             data-testid="agentic-status-banner"
           >
-            <div style={{ flex: 1, minWidth: 240 }}>
-              <div className="banner-title">
-                Checkout <code className="mono">{active.checkoutId}</code> · {active.status}
+            <div className="hero-top">
+              <div>
+                <div className="hero-eyebrow mono">
+                  CHECKOUT {active.checkoutId} · {active.originAdapter} (MOCK ADAPTER)
+                </div>
+                <h2 className="hero-heading">
+                  {isReconfirmState ? (
+                    <>
+                      <span className="tabular">
+                        {formatEur(origChallenge?.amountMinor ?? active.amountMinor)} →{" "}
+                        {formatEur(active.amountMinor)}
+                      </span>{" "}
+                      · Fresh confirmation required
+                    </>
+                  ) : isCompleted && active.order ? (
+                    <>
+                      Order completed ·{" "}
+                      <span className="tabular">{formatEur(active.order.amountMinor)}</span> (rev{" "}
+                      {active.order.cartRevision})
+                    </>
+                  ) : isExpired ? (
+                    <>Handoff expired · zero charges recorded</>
+                  ) : isInFlight ? (
+                    <>
+                      Payment attempt in flight ·{" "}
+                      <span className="tabular">{formatEur(active.amountMinor)}</span> (rev{" "}
+                      {active.cartRevision})
+                    </>
+                  ) : (
+                    <>
+                      Shopper authentication required ·{" "}
+                      <span className="tabular">{formatEur(active.amountMinor)}</span> (rev{" "}
+                      {active.cartRevision})
+                    </>
+                  )}
+                </h2>
               </div>
-              <div className="banner-detail">
-                {active.lastErrorReason ||
-                  (active.order
-                    ? `Completed cleanly at cart rev ${active.order.cartRevision}: order ${active.order.orderId} · charge ${active.order.chargeId} (€${(active.order.amountMinor / 100).toFixed(2)}).`
-                    : `Origin: ${active.originAdapter} (mock adapter) · Cart rev ${active.cartRevision} (€${(active.amountMinor / 100).toFixed(2)}) · Bound challenge ${active.activeChallengeId}.`)}
-              </div>
+              <span
+                className={`pill mono ${
+                  isCompleted
+                    ? "pill-success"
+                    : isReconfirmState || isExpired
+                      ? "pill-danger"
+                      : "pill-lavender"
+                }`}
+                data-testid="agentic-status-pill"
+              >
+                {active.status}
+              </span>
             </div>
-            <span className="pill pill-accent mono" data-testid="agentic-status-pill">
-              {active.status}
-            </span>
+
+            {isReconfirmState ? (
+              <div className="hero-metrics">
+                <div className="hero-stat emphasis-orange">
+                  <div className="hero-stat-label">Cart Total Changed</div>
+                  <div className="hero-stat-value tabular">
+                    {formatEur(origChallenge?.amountMinor ?? active.amountMinor)} →{" "}
+                    {formatEur(active.amountMinor)}
+                  </div>
+                  <div className="hero-stat-sub mono">
+                    rev {origChallenge?.cartRevision ?? 1} → rev {active.cartRevision}
+                  </div>
+                </div>
+
+                <div className="hero-stat emphasis-danger">
+                  <div className="hero-stat-label">Handoff Gate</div>
+                  <div className="hero-stat-value" style={{ fontSize: 18 }}>
+                    Fresh confirmation required
+                  </div>
+                  <div className="hero-stat-sub">
+                    Stale rev {origChallenge?.cartRevision ?? 1} challenge cannot authorize rev{" "}
+                    {active.cartRevision}
+                  </div>
+                </div>
+
+                <div className="hero-stat">
+                  <div className="hero-stat-label">Processor &amp; Order Ledger</div>
+                  <div className="hero-stat-value tabular">
+                    {checkoutChargesCount} charges · {checkoutOrdersCount} orders
+                  </div>
+                  <div className="hero-stat-sub">Order kept uncharged until fresh auth completes</div>
+                </div>
+              </div>
+            ) : isCompleted && active.order ? (
+              <div className="hero-metrics">
+                <div className="hero-stat emphasis-ok">
+                  <div className="hero-stat-label">Persisted Order</div>
+                  <div className="hero-stat-value mono" style={{ fontSize: 18 }}>
+                    {active.order.orderId}
+                  </div>
+                  <div className="hero-stat-sub mono">
+                    rev {active.order.cartRevision} · {formatEur(active.order.amountMinor)}
+                  </div>
+                </div>
+                <div className="hero-stat">
+                  <div className="hero-stat-label">Authorized Charge ({active.order.processorId})</div>
+                  <div className="hero-stat-value mono" style={{ fontSize: 18 }}>
+                    {active.order.chargeId}
+                  </div>
+                  <div className="hero-stat-sub">Bound proof verified · idempotent on retries</div>
+                </div>
+                <div className="hero-stat">
+                  <div className="hero-stat-label">Ledger Consistency</div>
+                  <div className="hero-stat-value tabular">1 charge · 1 order</div>
+                  <div className="hero-stat-sub">Cart, charge, and order revisions match</div>
+                </div>
+              </div>
+            ) : null}
+
+            <p className="hero-detail">
+              {active.lastErrorReason ||
+                (active.order
+                  ? `Completed cleanly at cart rev ${active.order.cartRevision}: order ${active.order.orderId} · charge ${active.order.chargeId} (${formatEur(active.order.amountMinor)}).`
+                  : `Bound challenge ${active.activeChallengeId} · rev ${active.cartRevision} (${formatEur(active.amountMinor)}) · zero charges recorded.`)}
+            </p>
           </div>
 
           <div className="split-2">
-            {/* Left: Shopper Takeover, Cart Mutation, Callbacks & Edge Cases */}
-            <div className="card" style={{ marginBottom: 0 }}>
+            {/* Left: Shopper Handoff Controls, Cart Items & Persisted Audit Log */}
+            <div className="card-quiet" style={{ marginBottom: 0 }}>
               <div className="card-header">
                 <div>
                   <h2 className="card-title">Shopper Handoff &amp; Challenge Controls</h2>
@@ -260,70 +408,42 @@ export const AgenticCheckoutView: React.FC<{ resetEpoch: number }> = ({ resetEpo
                   </p>
                 </div>
                 <span className="pill pill-neutral mono">
-                  rev {active.cartRevision} · €{(active.amountMinor / 100).toFixed(2)}
+                  rev {active.cartRevision} · {formatEur(active.amountMinor)}
                 </span>
               </div>
 
               <div className="diff-list" style={{ marginBottom: 12 }}>
-                {active.items.map((it) => (
-                  <div key={it.sku} className="diff-row">
+                {active.items.map((it, idx) => (
+                  <div
+                    key={it.sku}
+                    className={`diff-row ${idx > 0 ? "modified" : ""}`}
+                  >
                     <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
                       <strong>
                         {it.name} × {it.quantity}
                       </strong>
                       <span className="mono">
-                        €{((it.quantity * it.unitPriceMinor) / 100).toFixed(2)}
+                        {formatEur(it.quantity * it.unitPriceMinor)}
                       </span>
                     </div>
                   </div>
                 ))}
               </div>
 
+              {/* Next valid action clearly emphasized; secondary controls quiet */}
               <div className="toolbar-group" style={{ marginBottom: 14 }}>
                 <button
                   type="button"
-                  className="btn"
-                  data-testid="agent-update-cart"
-                  disabled={
-                    busy ||
-                    active.status === "COMPLETED" ||
-                    active.status === "EXPIRED" ||
-                    active.status === "PAYMENT_IN_FLIGHT"
-                  }
-                  onClick={() => void handleUpdateCart()}
-                >
-                  Change Cart Mid-Challenge (+2 Seats)
-                </button>
-                {origChallenge && (
-                  <button
-                    type="button"
-                    className="btn btn-danger-outline"
-                    data-testid="agent-deliver-orig-cb"
-                    disabled={busy}
-                    onClick={() =>
-                      void handleDeliverCallback(origChallenge.challengeId, "Original rev 1 callback")
-                    }
-                  >
-                    Deliver Original Callback (rev 1)
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-primary"
+                  className={`btn ${nextStepAction === "confirmFresh" ? "btn-primary" : "btn-subtle"}`}
                   data-testid="agent-confirm-fresh"
-                  disabled={
-                    busy ||
-                    active.status === "COMPLETED" ||
-                    active.status === "EXPIRED" ||
-                    active.status === "PAYMENT_IN_FLIGHT"
-                  }
+                  disabled={busy || isCompleted || isExpired || isInFlight}
                   onClick={() => void handleConfirmFresh()}
                 >
                   Confirm Updated Cart &amp; Issue Fresh Auth
                 </button>
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className={`btn ${nextStepAction === "deliverActive" ? "btn-primary" : "btn-subtle"}`}
                   data-testid="agent-deliver-active-cb"
                   disabled={busy || !active.activeChallengeId}
                   onClick={() =>
@@ -334,11 +454,34 @@ export const AgenticCheckoutView: React.FC<{ resetEpoch: number }> = ({ resetEpo
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="btn btn-subtle"
+                  data-testid="agent-update-cart"
+                  disabled={busy || isCompleted || isExpired || isInFlight}
+                  onClick={() => void handleUpdateCart()}
+                >
+                  Change Cart Mid-Challenge (+2 Seats)
+                </button>
+                {origChallenge && (
+                  <button
+                    type="button"
+                    className="btn btn-danger-outline btn-sm"
+                    data-testid="agent-deliver-orig-cb"
+                    disabled={busy}
+                    onClick={() =>
+                      void handleDeliverCallback(
+                        origChallenge.challengeId,
+                        "Original rev 1 callback"
+                      )
+                    }
+                  >
+                    Deliver Original Callback (rev 1)
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-subtle btn-sm"
                   data-testid="agent-expire-btn"
-                  disabled={
-                    busy || active.status === "COMPLETED" || active.status === "PAYMENT_IN_FLIGHT"
-                  }
+                  disabled={busy || isCompleted || isInFlight}
                   onClick={() => void handleExpire()}
                 >
                   Expire Active Handoff
@@ -372,37 +515,121 @@ export const AgenticCheckoutView: React.FC<{ resetEpoch: number }> = ({ resetEpo
               </div>
             </div>
 
-            {/* Right: Both Mock Adapter Views Proving Normalized Read Parity */}
-            <div className="card" style={{ marginBottom: 0 }}>
+            {/* Right: Compact Visible Parity Summary + Accessible Technical Details Disclosure */}
+            <div className="card-quiet" style={{ marginBottom: 0 }}>
               <div className="card-header">
                 <div>
-                  <h2 className="card-title">Cross-Adapter Read Parity (Mock Adapters)</h2>
+                  <h2 className="card-title">Cross-Adapter Order &amp; Payment Parity</h2>
                   <p className="card-sub">
-                    Both local agent adapters read the same normalized checkout and final order
-                    state.
+                    Both local mock adapters read the same normalized merchant checkout state.
                   </p>
                 </div>
+                <span
+                  className={`pill ${parityVerified ? "pill-success" : "pill-warning"}`}
+                  data-testid="agentic-parity-badge"
+                >
+                  {parityVerified ? "Parity verified" : "Checking parity"}
+                </span>
               </div>
 
-              <div style={{ marginBottom: 12 }}>
-                <div className="kpi-label" style={{ marginBottom: 4 }}>
-                  Mock Adapter A · Protocol Alpha (GET /api/adapters/alpha/sessions/
-                  {active.checkoutId})
-                </div>
-                <pre className="json-box" data-testid="adapter-alpha-json">
-                  {JSON.stringify(data?.adapterViews.alpha, null, 2)}
-                </pre>
+              <div className="table-scroll" data-testid="agentic-parity-summary">
+                <table className="data-table compact-table">
+                  <thead>
+                    <tr>
+                      <th>Mock Adapter</th>
+                      <th>State</th>
+                      <th>Cart</th>
+                      <th>Order / Payment</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>
+                        <strong>Protocol Alpha</strong>
+                        <div className="card-sub mono">mock_alpha_v1 · snake_case</div>
+                      </td>
+                      <td className="mono" style={{ fontSize: 12 }}>
+                        {alphaView?.handoff_state ?? "—"}
+                      </td>
+                      <td className="mono" style={{ whiteSpace: "nowrap" }}>
+                        rev {alphaView?.cart_rev ?? "—"} ·{" "}
+                        {typeof alphaView?.total_minor === "number"
+                          ? formatEur(alphaView.total_minor)
+                          : "—"}
+                      </td>
+                      <td className="mono" style={{ whiteSpace: "nowrap" }}>
+                        {alphaView?.order_ref ? (
+                          <>
+                            {alphaView.order_ref}
+                            <div className="card-sub mono">{alphaView.payment_ref}</div>
+                          </>
+                        ) : (
+                          <>
+                            None
+                            <div className="card-sub mono">0 charges</div>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td>
+                        <strong>Protocol Beta</strong>
+                        <div className="card-sub mono">mock_beta_v2 · camelCase</div>
+                      </td>
+                      <td className="mono" style={{ fontSize: 12 }}>
+                        {betaView?.lifecycleStatus ?? "—"}
+                      </td>
+                      <td className="mono" style={{ whiteSpace: "nowrap" }}>
+                        rev {betaView?.basketSnapshot?.revision ?? "—"} ·{" "}
+                        {typeof betaView?.basketSnapshot?.amountMinor === "number"
+                          ? formatEur(betaView.basketSnapshot.amountMinor)
+                          : "—"}
+                      </td>
+                      <td className="mono" style={{ whiteSpace: "nowrap" }}>
+                        {betaView?.fulfillment?.orderId ? (
+                          <>
+                            {betaView.fulfillment.orderId}
+                            <div className="card-sub mono">{betaView.fulfillment.chargeId}</div>
+                          </>
+                        ) : (
+                          <>
+                            None
+                            <div className="card-sub mono">0 charges</div>
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
 
-              <div>
-                <div className="kpi-label" style={{ marginBottom: 4 }}>
-                  Mock Adapter B · Protocol Beta (GET /api/adapters/beta/checkouts/
-                  {active.checkoutId})
+              {/* Accessible Technical Details Disclosure for Full Raw Adapter JSON Payloads */}
+              <details className="tech-drawer" data-testid="agentic-tech-drawer">
+                <summary data-testid="agentic-tech-summary">
+                  <span>Technical details · raw mock adapter payloads</span>
+                  <span className="drawer-chevron drawer-chevron-closed">Show raw JSON ▾</span>
+                  <span className="drawer-chevron drawer-chevron-open">Hide raw JSON ▴</span>
+                </summary>
+                <div className="tech-drawer-body">
+                  <div>
+                    <div className="kpi-label mono" style={{ marginBottom: 4 }}>
+                      Mock Adapter A · GET /api/adapters/alpha/sessions/{active.checkoutId}
+                    </div>
+                    <pre className="json-box" data-testid="adapter-alpha-json">
+                      {JSON.stringify(data?.adapterViews.alpha, null, 2)}
+                    </pre>
+                  </div>
+
+                  <div>
+                    <div className="kpi-label mono" style={{ marginBottom: 4 }}>
+                      Mock Adapter B · GET /api/adapters/beta/checkouts/{active.checkoutId}
+                    </div>
+                    <pre className="json-box" data-testid="adapter-beta-json">
+                      {JSON.stringify(data?.adapterViews.beta, null, 2)}
+                    </pre>
+                  </div>
                 </div>
-                <pre className="json-box" data-testid="adapter-beta-json">
-                  {JSON.stringify(data?.adapterViews.beta, null, 2)}
-                </pre>
-              </div>
+              </details>
             </div>
           </div>
         </>

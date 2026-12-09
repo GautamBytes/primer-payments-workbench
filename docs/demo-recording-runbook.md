@@ -29,7 +29,7 @@ Open `http://127.0.0.1:4520` at `1440×900` and confirm **`Independent prototype
 ## Beat 2 — Vault Cutover Readiness (~25s)
 
 1. Click **Vault Cutover Readiness**.
-2. Point out the headline split: **`Imported: 98% (49/50)`**, **`Ready to Renew: 36/50`**, **`Blocked Tomorrow (Missing Ref): 8`** (kept on valid `psp_a`), and **`Quarantined for Review: 5`**.
+2. Point out the headline comparison: **`Imported into Primer Vault: 98% (49/50)`** vs. **`Renewals Blocked Tomorrow: 8 renewals blocked`** (kept on valid `psp_a`), alongside **`Ready to Renew (New Route): 36/50`** and **`Quarantined for Review: 5`**.
 3. Click **Cut Over Eligible** (`36` move to `psp_b`), then **Run Wave 1 Renewals** (`6` charged on `psp_b`, `4` on `psp_a`, `0` on review-held rows).
 4. Click **Import Corrected Manifest (v2)** → blocked tomorrow drops to **`0`**, ready rises to **`44/50`**. Optionally click **Replay Older Manifest (v1)** (`8 older rows ignored`), click **Cut Over Eligible** (`8` move to `psp_b`), then click **Run / Rerun All Tomorrow Renewals** twice → **`14` charges total, `dups: 0`**.
 
@@ -39,9 +39,9 @@ Open `http://127.0.0.1:4520` at `1440×900` and confirm **`Independent prototype
 
 1. Click **Agentic Checkout Handoff** → click **Start via Mock Adapter A (Alpha)** (`AWAITING_SHOPPER_ACTION`, `€149.00 rev 1`).
 2. Click **Change Cart Mid-Challenge (+2 Seats)** (`€229.00 rev 2`), then click **Deliver Original Callback (rev 1)**.
-   - **Signature moment:** Status moves to **`AWAITING_FRESH_CONFIRMATION`**, showing exact `rev 1 €149.00 ≠ rev 2 €229.00` mismatch with **`Orders: 0`**.
+   - **Signature moment:** Hero banner immediately leads with **`€149 → €229 · Fresh confirmation required`** and **`0 charges · 0 orders`** (`AWAITING_FRESH_CONFIRMATION`), while **`Confirm Updated Cart & Issue Fresh Auth`** becomes the sole primary action.
 3. Click **Confirm Updated Cart & Issue Fresh Auth** → click **Complete Active Auth Callback** → **`COMPLETED`**, **`Orders: 1`**.
-4. Click **Complete Active Auth Callback** again (duplicate ignored) and **Retry Same Agent Intent** → still **`Orders: 1`**, with both **Mock Adapter A** and **Mock Adapter B** JSON panes showing the identical `orderId` and `chargeId`.
+4. Click **Complete Active Auth Callback** again (duplicate ignored) and **Retry Same Agent Intent** → still **`Orders: 1`**, with the visible **Cross-Adapter Order & Payment Parity** summary confirming identical `orderId` and `chargeId` across Mock Adapter A and Mock Adapter B (optionally expand **Technical details** to show both full raw JSON payloads).
 
 ---
 

@@ -157,12 +157,20 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
 
     await page.getByTestId("wf-run-pilot-btn").click();
     await expect(page.getByTestId("wf-rollout-paused-banner")).toBeVisible();
+    await expect(page.getByTestId("wf-rollout-paused-banner")).toContainText("Rollout paused");
+    await expect(page.getByTestId("wf-rollout-paused-banner")).toContainText("66.7%");
+    await expect(page.getByTestId("wf-rollout-paused-banner")).toContainText("85.0%");
     await expect(page.getByTestId("wf-rollout-paused-banner")).toContainText("91.7% (22/24)");
     await expect(page.getByTestId("wf-rollout-paused-banner")).toContainText("82.4% (14/17)");
     await expect(page.getByTestId("wf-rollout-paused-banner")).toContainText("4/6");
     await expect(page.getByTestId("wf-rollout-paused-banner")).toContainText("wf_v2");
     await expect(page.getByTestId("wf-rollout-paused-banner")).toContainText("wf_v1");
     await expect(page.getByTestId("wf-inflight-card")).toContainText("wf_v2");
+
+    // Verify the paused hero appears cleanly near the top of the 1440x900 viewport
+    const pausedBox = await page.getByTestId("wf-rollout-paused-banner").boundingBox();
+    expect(pausedBox).not.toBeNull();
+    expect(pausedBox!.y).toBeLessThan(180);
 
     // Verify next eligible synthetic payment returns to approved baseline wf_v1 -> psp_a
     await page.getByTestId("wf-probe-btn").click();
@@ -251,8 +259,18 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
     await expect(page.getByTestId("agentic-status-pill")).toContainText(
       "AWAITING_FRESH_CONFIRMATION"
     );
+    await expect(page.getByTestId("agentic-status-banner")).toContainText("€149 → €229");
+    await expect(page.getByTestId("agentic-status-banner")).toContainText(
+      "Fresh confirmation required"
+    );
+    await expect(page.getByTestId("agentic-status-banner")).toContainText("0 charges · 0 orders");
     await expect(page.getByTestId("agentic-order-count")).toContainText("Orders: 0");
     await expect(page.getByTestId("agentic-charge-count")).toContainText("PSP B Charges: 0");
+
+    // Compact parity summary is visible while raw JSON payloads remain collapsed in Technical details
+    await expect(page.getByTestId("agentic-parity-summary")).toBeVisible();
+    await expect(page.getByTestId("agentic-parity-badge")).toContainText("Parity verified");
+    await expect(page.getByTestId("adapter-alpha-json")).not.toBeVisible();
 
     // Capture Screenshot 3: Checkout awaiting fresh confirmation at 1440 x 900
     await page.screenshot({
@@ -273,7 +291,12 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
     await expect(page.getByTestId("agentic-order-count")).toContainText("Orders: 1");
     await expect(page.getByTestId("agentic-charge-count")).toContainText("PSP B Charges: 1");
 
-    // Cross-adapter read parity (Mock Adapter A & Mock Adapter B show identical order & charge)
+    // Open Technical details via keyboard Enter and verify raw JSON parity payloads become visible
+    await page.getByTestId("agentic-tech-summary").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("adapter-alpha-json")).toBeVisible();
+    await expect(page.getByTestId("adapter-beta-json")).toBeVisible();
+
     const alphaObj = JSON.parse(
       (await page.getByTestId("adapter-alpha-json").textContent()) || "{}"
     );
@@ -284,6 +307,7 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
     expect(betaObj.lifecycleStatus).toBe("COMPLETED");
     expect(alphaObj.order_ref).toBe(betaObj.fulfillment.orderId);
     expect(alphaObj.payment_ref).toBe(betaObj.fulfillment.chargeId);
+    await expect(page.getByTestId("agentic-parity-summary")).toContainText(alphaObj.order_ref);
 
     // Expired handoff via Mock Adapter B -> EXPIRED, still 1 order & 1 charge
     await page.getByTestId("agent-start-beta").click();
@@ -296,25 +320,55 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
     guards.assertClean();
   });
 
-  test("Responsive check: 390px mobile layout has zero horizontal overflow and usable controls across all three screens", async ({
+  test("Responsive & layout check: 1440x900 and 390x844 have zero horizontal overflow, unclipped controls, and keyboard focus across all three screens", async ({
     page
   }) => {
     const guards = attachNetworkAndConsoleGuards(page, []);
-    await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(baseUrl);
 
-    for (const tabId of ["tab-workflow", "tab-vault", "tab-agentic"]) {
-      await page.getByTestId(tabId).click();
-      await page.waitForTimeout(150);
-      const metrics = await page.evaluate(() => ({
-        overflow: document.documentElement.scrollWidth - window.innerWidth,
-        protoRight: Math.round(
-          document.querySelector('[data-testid="prototype-disclosure"]')?.getBoundingClientRect()
-            .right ?? 0
-        )
-      }));
-      expect(metrics.overflow, `Horizontal overflow on ${tabId} at 390px`).toBeLessThanOrEqual(0);
-      expect(metrics.protoRight, `Prototype badge clipped at 390px`).toBeLessThanOrEqual(390);
+    for (const vp of [
+      { width: 1440, height: 900 },
+      { width: 390, height: 844 }
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto(baseUrl);
+
+      for (const tabId of ["tab-workflow", "tab-vault", "tab-agentic"]) {
+        await page.getByTestId(tabId).focus();
+        await page.keyboard.press("Enter");
+        await page.waitForTimeout(150);
+
+        const metrics = await page.evaluate((vw) => {
+          const overflow = document.documentElement.scrollWidth - window.innerWidth;
+          const protoRect = document
+            .querySelector('[data-testid="prototype-disclosure"]')
+            ?.getBoundingClientRect();
+          const clippedButtons: string[] = [];
+          for (const btn of Array.from(document.querySelectorAll("button"))) {
+            const r = btn.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0 && r.right > vw + 1) {
+              clippedButtons.push(`${btn.textContent?.trim()}:${Math.round(r.right)}`);
+            }
+          }
+          return {
+            overflow,
+            protoRight: Math.round(protoRect?.right ?? 0),
+            clippedButtons
+          };
+        }, vp.width);
+
+        expect(
+          metrics.overflow,
+          `Horizontal overflow on ${tabId} at ${vp.width}x${vp.height}`
+        ).toBeLessThanOrEqual(0);
+        expect(
+          metrics.protoRight,
+          `Prototype badge clipped on ${tabId} at ${vp.width}x${vp.height}`
+        ).toBeLessThanOrEqual(vp.width);
+        expect(
+          metrics.clippedButtons,
+          `Clipped buttons on ${tabId} at ${vp.width}x${vp.height}`
+        ).toEqual([]);
+      }
     }
 
     guards.assertClean();

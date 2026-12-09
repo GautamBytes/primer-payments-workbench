@@ -130,20 +130,36 @@ export const WorkflowReviewView: React.FC<{ resetEpoch: number }> = ({ resetEpoc
 
   const rollout = data?.rollout ?? null;
   const approval = data?.latestApproval ?? null;
+  const isPaused = rollout?.status === "PAUSED_GUARDRAIL_BREACH";
+  const isRunning = rollout?.status === "RUNNING";
+  const isApprovedValid = Boolean(approval?.isValidForCurrentDraft);
+
   const pilotOverallRate =
     rollout && rollout.pilotTotal > 0 ? rollout.pilotApproved / rollout.pilotTotal : null;
   const controlOverallRate =
     rollout && rollout.controlTotal > 0 ? rollout.controlApproved / rollout.controlTotal : null;
 
+  // Determine the single primary next action so secondary controls stay visually quiet
+  const primaryAction: "approve" | "launch" | "pilot" | "probe" = isRunning
+    ? "pilot"
+    : isPaused
+      ? "probe"
+      : isApprovedValid
+        ? "launch"
+        : "approve";
+
   return (
     <section aria-label="Workflow Release Review">
-      {/* Compact Top Control Bar */}
+      {/* Compact Top Control Bar — single clear next action, quiet secondary buttons */}
       <div className="toolbar" data-testid="wf-toolbar">
         <div className="toolbar-group">
-          <span className="pill pill-accent">Scripted Companion Proposal · wf_v2</span>
+          <span className="pill pill-lavender">
+            <span className="status-dot lavender" aria-hidden="true" />
+            Scripted Companion Proposal · wf_v2
+          </span>
           {data && (
             <span className="pill pill-neutral mono" data-testid="wf-draft-meta">
-              rev {data.draft.draftRevision} · hash {data.draft.patchHash}
+              rev {data.draft.draftRevision} · {data.draft.patchHash}
             </span>
           )}
           {approval ? (
@@ -165,7 +181,7 @@ export const WorkflowReviewView: React.FC<{ resetEpoch: number }> = ({ resetEpoc
         <div className="toolbar-group">
           <button
             type="button"
-            className="btn btn-primary"
+            className={`btn ${primaryAction === "approve" ? "btn-primary" : "btn-subtle"}`}
             data-testid="wf-approve-btn"
             disabled={busy || !data}
             onClick={() => void handleApprove()}
@@ -174,7 +190,7 @@ export const WorkflowReviewView: React.FC<{ resetEpoch: number }> = ({ resetEpoc
           </button>
           <button
             type="button"
-            className="btn"
+            className="btn btn-subtle"
             data-testid="wf-edit-draft-btn"
             disabled={busy || !data}
             onClick={() => void handleEditDraft()}
@@ -183,25 +199,25 @@ export const WorkflowReviewView: React.FC<{ resetEpoch: number }> = ({ resetEpoc
           </button>
           <button
             type="button"
-            className="btn btn-primary"
+            className={`btn ${primaryAction === "launch" ? "btn-primary" : "btn-subtle"}`}
             data-testid="wf-launch-btn"
-            disabled={busy || !data || rollout?.status === "RUNNING"}
+            disabled={busy || !data || isRunning}
             onClick={() => void handleLaunch()}
           >
             Launch Rollout
           </button>
           <button
             type="button"
-            className="btn"
+            className={`btn ${primaryAction === "pilot" ? "btn-primary" : "btn-subtle"}`}
             data-testid="wf-run-pilot-btn"
-            disabled={busy || !rollout || rollout.status !== "RUNNING"}
+            disabled={busy || !rollout || !isRunning}
             onClick={() => void handleRunPilot()}
           >
             Run Pilot Traffic
           </button>
           <button
             type="button"
-            className="btn"
+            className={`btn ${primaryAction === "probe" ? "btn-primary" : "btn-subtle"}`}
             data-testid="wf-probe-btn"
             disabled={busy || !data}
             onClick={() => void handleProbeNext()}
@@ -211,58 +227,92 @@ export const WorkflowReviewView: React.FC<{ resetEpoch: number }> = ({ resetEpoc
         </div>
       </div>
 
-      {/* Action / Stale-Approval Feedback */}
-      {notice && (
+      {/* Action / Stale-Approval Feedback (hidden once paused hero takes focus unless explicit error) */}
+      {notice && (!isPaused || notice.kind === "danger") && (
         <div className={`banner ${notice.kind}`} data-testid="wf-notice-banner" role="status">
           <div className="banner-detail">{notice.text}</div>
         </div>
       )}
 
-      {/* Signature Rollout Pause Banner */}
-      {rollout?.status === "PAUSED_GUARDRAIL_BREACH" && rollout.breach && (
-        <div className="banner danger" data-testid="wf-rollout-paused-banner" role="alert">
-          <div style={{ flex: 1, minWidth: 240 }}>
-            <div className="banner-title">
-              Rollout paused automatically — protected cohort breached minimum approval threshold
+      {/* Signature Paused Hero Verdict — FIRST visual focus in the paused state */}
+      {isPaused && rollout?.breach && (
+        <div className="hero-verdict danger" data-testid="wf-rollout-paused-banner" role="alert">
+          <div className="hero-top">
+            <div>
+              <div className="hero-eyebrow mono">
+                GUARDRAIL BREACH · PINNED SNAPSHOT {rollout.snapshot.workflowVersionId} REV{" "}
+                {rollout.snapshot.draftRevision} ({rollout.snapshot.patchHash})
+              </div>
+              <h2 className="hero-heading">
+                Rollout paused — protected cohort hit{" "}
+                <span className="tabular">{pct(rollout.breach.observedRate)}</span> vs. approved{" "}
+                <span className="tabular">{pct(rollout.breach.threshold)}</span> guardrail
+              </h2>
             </div>
-            <div className="banner-detail">
-              Overall pilot approval improved to{" "}
-              <strong className="tabular">
-                {pct(pilotOverallRate)} ({rollout.pilotApproved}/{rollout.pilotTotal})
-              </strong>{" "}
-              vs. control{" "}
-              <strong className="tabular">
-                {pct(controlOverallRate)} ({rollout.controlApproved}/{rollout.controlTotal})
-              </strong>
-              , but <strong>{rollout.breach.cohortLabel}</strong> hit{" "}
-              <strong className="mono">
-                {rollout.breach.numerator}/{rollout.breach.denominator} ({pct(rollout.breach.observedRate)})
-              </strong>{" "}
-              on <code className="mono">{rollout.breach.routingVersion}</code> (below{" "}
-              <strong className="mono">{pct(rollout.breach.threshold)}</strong> guardrail, n ≥{" "}
-              {rollout.breach.minSample}). New eligible traffic now routes back to{" "}
-              <code className="mono">{rollout.nextTrafficRouteVersion}</code> (
-              <code className="mono">{rollout.nextTrafficProcessor}</code>).
+            <span className="pill pill-danger">
+              <span className="status-dot danger" aria-hidden="true" />
+              PAUSED · BASELINE RESTORED
+            </span>
+          </div>
+
+          <div className="hero-metrics">
+            <div className="hero-stat emphasis-danger">
+              <div className="hero-stat-label">{rollout.breach.cohortLabel}</div>
+              <div className="hero-stat-value tabular">
+                {pct(rollout.breach.observedRate)}{" "}
+                <span style={{ fontSize: 14, fontWeight: 600 }} className="mono">
+                  ({rollout.breach.numerator}/{rollout.breach.denominator})
+                </span>
+              </div>
+              <div className="hero-stat-sub">
+                Below approved <strong className="mono">{pct(rollout.breach.threshold)}</strong>{" "}
+                guardrail (n ≥ {rollout.breach.minSample}) on{" "}
+                <code className="mono">{rollout.breach.routingVersion}</code>
+              </div>
+            </div>
+
+            <div className="hero-stat">
+              <div className="hero-stat-label">Overall Pilot vs. Fixed Control</div>
+              <div className="hero-stat-value tabular">
+                {pct(pilotOverallRate)}{" "}
+                <span style={{ fontSize: 13.5, fontWeight: 500, color: "var(--ink-muted)" }}>
+                  vs. {pct(controlOverallRate)}
+                </span>
+              </div>
+              <div className="hero-stat-sub mono">
+                Pilot {pct(pilotOverallRate)} ({rollout.pilotApproved}/{rollout.pilotTotal}) ·
+                Control {pct(controlOverallRate)} ({rollout.controlApproved}/{rollout.controlTotal})
+              </div>
+            </div>
+
+            <div className="hero-stat emphasis-ok">
+              <div className="hero-stat-label">Next Eligible Traffic</div>
+              <div className="hero-stat-value mono">
+                {rollout.nextTrafficRouteVersion} → {rollout.nextTrafficProcessor}
+              </div>
+              <div className="hero-stat-sub">
+                Baseline restored automatically · in-flight stays pinned to{" "}
+                <code className="mono">{rollout.snapshot.workflowVersionId}</code>
+              </div>
             </div>
           </div>
-          <span className="pill pill-danger">PAUSED · BASELINE RESTORED</span>
         </div>
       )}
 
-      {/* Main Split: Left = Proposal Diff & Historical Replay | Right = Live Simulated Pilot Outcomes */}
+      {/* Supporting Evidence: Left = Historical Replay & Diff | Right = Pilot Rollout & Fallback Proof */}
       <div className="split-2">
-        <div className="card" style={{ marginBottom: 0 }}>
+        <div className="card-quiet" style={{ marginBottom: 0 }}>
           <div className="card-header">
             <div>
               <h2 className="card-title">Historical Replay (Observed Only · 60 Baseline Inputs)</h2>
               <p className="card-sub">
-                Replays identical historical transactions through <code className="mono">wf_v1</code>{" "}
-                and <code className="mono">wf_v2</code>. Untried routes stay marked{" "}
+                Same historical inputs replayed through <code className="mono">wf_v1</code> and{" "}
+                <code className="mono">wf_v2</code>. Untried routes stay marked{" "}
                 <strong>Insufficient evidence</strong>.
               </p>
             </div>
             {data && (
-              <span className="pill pill-accent tabular" data-testid="wf-replay-changes">
+              <span className="pill pill-neutral mono" data-testid="wf-replay-changes">
                 {data.replay.routingChangesCount} / {data.replay.totalTransactions} routes change
               </span>
             )}
@@ -321,7 +371,7 @@ export const WorkflowReviewView: React.FC<{ resetEpoch: number }> = ({ resetEpoc
                 className={`diff-row ${d.kind === "ADDED" ? "added" : d.kind === "MODIFIED" ? "modified" : ""}`}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                  <strong>{d.summary}</strong>
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>{d.summary}</span>
                   <span className="pill pill-neutral mono">{d.kind}</span>
                 </div>
                 <div className="card-sub mono">
@@ -332,7 +382,7 @@ export const WorkflowReviewView: React.FC<{ resetEpoch: number }> = ({ resetEpoc
           </div>
         </div>
 
-        <div className="card" style={{ marginBottom: 0 }}>
+        <div className="card-quiet" style={{ marginBottom: 0 }}>
           <div className="card-header">
             <div>
               <h2 className="card-title">Simulated Pilot Rollout (Separate from Historical Data)</h2>
@@ -363,11 +413,7 @@ export const WorkflowReviewView: React.FC<{ resetEpoch: number }> = ({ resetEpoc
             </div>
             <span
               className={`pill ${
-                rollout?.status === "PAUSED_GUARDRAIL_BREACH"
-                  ? "pill-danger"
-                  : rollout?.status === "RUNNING"
-                    ? "pill-accent"
-                    : "pill-neutral"
+                isPaused ? "pill-danger" : isRunning ? "pill-orange" : "pill-neutral"
               }`}
               data-testid="wf-rollout-status"
             >
@@ -456,25 +502,29 @@ export const WorkflowReviewView: React.FC<{ resetEpoch: number }> = ({ resetEpoc
             </table>
           </div>
 
-          {/* In-flight continuity & Next Payment Probe */}
+          {/* In-flight continuity & Next Payment Fallback Proof */}
           <div className="diff-list">
             {rollout?.inFlightPayment && (
               <div className="diff-row" data-testid="wf-inflight-card">
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                  <strong>Already-started in-flight payment</strong>
-                  <span className="pill pill-accent mono">
-                    Pinned to {rollout.inFlightPayment.routingVersion} ({rollout.inFlightPayment.processorId})
+                  <strong style={{ fontSize: 13 }}>Already-started in-flight payment</strong>
+                  <span className="pill pill-lavender mono">
+                    Pinned to {rollout.inFlightPayment.routingVersion} (
+                    {rollout.inFlightPayment.processorId})
                   </span>
                 </div>
                 <div className="card-sub mono">
-                  {rollout.inFlightPayment.paymentId} · charge {rollout.inFlightPayment.processorChargeId} · stays on original version after pause
+                  {rollout.inFlightPayment.paymentId} · charge{" "}
+                  {rollout.inFlightPayment.processorChargeId} · stays on original version after pause
                 </div>
               </div>
             )}
             {lastProbe && (
-              <div className="diff-row added" data-testid="wf-probe-result">
+              <div className="diff-row highlight-ok" data-testid="wf-probe-result">
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                  <strong>Next synthetic eligible payment ({lastProbe.cohort})</strong>
+                  <strong style={{ fontSize: 13 }}>
+                    Next synthetic eligible payment ({lastProbe.cohort})
+                  </strong>
                   <span className="pill pill-success mono">
                     Routed via {lastProbe.routingVersion} → {lastProbe.processorId}
                   </span>

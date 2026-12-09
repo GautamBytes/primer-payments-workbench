@@ -85,7 +85,7 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
     if (filter === "ELIGIBLE") {
       return list.filter((s) => s.status === "READY_FOR_CUTOVER" || s.status === "CUT_OVER_TO_NEW");
     }
-    // FOCUS: put blocked missing-ref & review rows FIRST so the key risk cohorts are immediately visible at 1440px
+    // FOCUS: put blocked missing-ref & review rows FIRST so risk cohorts are immediately visible
     const priority = (status: string) => {
       if (status === "BLOCKED_MISSING_REF_KEEP_OLD") return 0;
       if (status.startsWith("NEEDS_REVIEW_")) return 1;
@@ -105,13 +105,26 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
 
   const sum = data?.summary;
 
+  // Single visually prominent next action at each stage of the staged cutover
+  const primaryAction: "cutover" | "wave1" | "importV2" | "allTomorrow" = !sum
+    ? "cutover"
+    : sum.cutOverCount === 0
+      ? "cutover"
+      : sum.blockedDueTomorrowCount > 0 && sum.totalSuccessfulCharges === 0
+        ? "wave1"
+        : sum.blockedDueTomorrowCount > 0
+          ? "importV2"
+          : sum.cutOverCount < sum.readyToRenewNewCount
+            ? "cutover"
+            : "allTomorrow";
+
   return (
     <section aria-label="Vault Cutover Readiness">
       <div className="toolbar" data-testid="vault-toolbar">
         <div className="toolbar-group">
           <button
             type="button"
-            className="btn btn-primary"
+            className={`btn ${primaryAction === "cutover" ? "btn-primary" : "btn-subtle"}`}
             data-testid="vault-cutover-btn"
             disabled={busy || !data}
             onClick={() => void handleCutOver()}
@@ -120,7 +133,7 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
           </button>
           <button
             type="button"
-            className="btn"
+            className={`btn ${primaryAction === "wave1" ? "btn-primary" : "btn-subtle"}`}
             data-testid="vault-run-w1-btn"
             disabled={busy || !data}
             onClick={() => void handleRunRenewals("TOMORROW_WAVE_1")}
@@ -129,7 +142,7 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
           </button>
           <button
             type="button"
-            className="btn btn-primary"
+            className={`btn ${primaryAction === "importV2" ? "btn-primary" : "btn-subtle"}`}
             data-testid="vault-import-v2-btn"
             disabled={busy || !data}
             onClick={() => void handleImport("corrected_v2")}
@@ -138,7 +151,7 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
           </button>
           <button
             type="button"
-            className="btn"
+            className={`btn ${primaryAction === "allTomorrow" ? "btn-primary" : "btn-subtle"}`}
             data-testid="vault-run-all-btn"
             disabled={busy || !data}
             onClick={() => void handleRunRenewals("ALL_TOMORROW")}
@@ -150,7 +163,7 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
         <div className="toolbar-group">
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn btn-subtle btn-sm"
             data-testid="vault-import-v1-btn"
             disabled={busy || !data}
             onClick={() => void handleImport("stale_v1")}
@@ -160,55 +173,73 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
         </div>
       </div>
 
-      {/* Prominent Imported vs. Ready-to-Renew Split KPIs */}
+      {/* Main Comparison Band: 98% Imported vs. 8 Renewals Blocked + Supporting Metrics */}
       {sum && (
-        <div className="kpi-grid" data-testid="vault-kpi-grid">
-          <div className="kpi-card">
-            <div className="kpi-label">Imported into Primer Vault</div>
-            <div className="kpi-value tabular" data-testid="vault-imported-kpi">
-              {sum.importedPct}% ({sum.importedCount}/{sum.totalSubscriptions})
+        <div className="vault-hero-grid" data-testid="vault-kpi-grid">
+          <div className="kpi-card hero-compare">
+            <div>
+              <div className="kpi-label">Imported into Primer Vault</div>
+              <div className="kpi-value-lg tabular" data-testid="vault-imported-kpi">
+                {sum.importedPct}%{" "}
+                <span style={{ fontSize: 15, fontWeight: 500, color: "var(--ink-muted)" }} className="mono">
+                  ({sum.importedCount}/{sum.totalSubscriptions})
+                </span>
+              </div>
             </div>
             <div className="kpi-sub">Manifest export count alone hides renewal gaps</div>
           </div>
 
-          <div className="kpi-card emphasis-ok">
-            <div className="kpi-label">Ready to Renew on New Route</div>
-            <div className="kpi-value tabular" data-testid="vault-ready-kpi">
-              {sum.readyToRenewNewCount}/{sum.totalSubscriptions}
+          <div
+            className={`kpi-card ${
+              sum.blockedDueTomorrowCount > 0 ? "hero-compare-blocked" : "hero-compare-clear"
+            }`}
+          >
+            <div>
+              <div className="kpi-label">Renewals Blocked Tomorrow</div>
+              <div className="kpi-value-lg tabular" data-testid="vault-blocked-kpi">
+                {sum.blockedDueTomorrowCount}{" "}
+                <span style={{ fontSize: 15, fontWeight: 600 }}>
+                  {sum.blockedDueTomorrowCount === 1 ? "renewal blocked" : "renewals blocked"}
+                </span>
+              </div>
+            </div>
+            <div className="kpi-sub">
+              {sum.blockedDueTomorrowCount > 0
+                ? "Missing originalNetworkTransactionId · held safely on psp_a"
+                : "All corrected references verified for psp_b"}
+            </div>
+          </div>
+
+          <div className="kpi-card">
+            <div>
+              <div className="kpi-label">Ready to Renew (New Route)</div>
+              <div className="kpi-value tabular" data-testid="vault-ready-kpi">
+                {sum.readyToRenewNewCount}/{sum.totalSubscriptions}
+              </div>
             </div>
             <div className="kpi-sub mono">Cut over to psp_b: {sum.cutOverCount}</div>
           </div>
 
-          <div
-            className={`kpi-card ${sum.blockedDueTomorrowCount > 0 ? "emphasis-warn" : "emphasis-ok"}`}
-          >
-            <div className="kpi-label">Blocked Tomorrow (Missing Ref)</div>
-            <div className="kpi-value tabular" data-testid="vault-blocked-kpi">
-              {sum.blockedDueTomorrowCount}
+          <div className="kpi-card">
+            <div>
+              <div className="kpi-label">Quarantined for Review</div>
+              <div className="kpi-value tabular" data-testid="vault-review-kpi">
+                {sum.needsReviewCount}
+              </div>
             </div>
-            <div className="kpi-sub">
-              {sum.blockedDueTomorrowCount > 0
-                ? "Missing originalNetworkTransactionId · kept on valid psp_a"
-                : "All corrected references verified"}
-            </div>
-          </div>
-
-          <div className="kpi-card emphasis-danger">
-            <div className="kpi-label">Quarantined for Review</div>
-            <div className="kpi-value tabular" data-testid="vault-review-kpi">
-              {sum.needsReviewCount}
-            </div>
-            <div className="kpi-sub">Ambiguous, conflicting, or no usable route</div>
+            <div className="kpi-sub">Ambiguous, conflict, or no route</div>
           </div>
 
           <div className={`kpi-card ${sum.duplicateChargeCount > 0 ? "emphasis-danger" : ""}`}>
-            <div className="kpi-label">Simulated Renewal Charges</div>
-            <div className="kpi-value tabular" data-testid="vault-charges-kpi">
-              {sum.totalSuccessfulCharges}
+            <div>
+              <div className="kpi-label">Simulated Renewal Charges</div>
+              <div className="kpi-value tabular" data-testid="vault-charges-kpi">
+                {sum.totalSuccessfulCharges}
+              </div>
             </div>
             <div className="kpi-sub mono">
-              psp_a: {sum.chargesOnOldProcessor} · psp_b: {sum.chargesOnNewProcessor} · dups:{" "}
-              {sum.duplicateChargeCount}
+              psp_a: {sum.chargesOnOldProcessor} · psp_b: {sum.chargesOnNewProcessor} ·{" "}
+              <span style={{ whiteSpace: "nowrap" }}>dups: {sum.duplicateChargeCount}</span>
               {sum.pendingRenewalCount > 0 ? ` · pending: ${sum.pendingRenewalCount}` : ""}
             </div>
           </div>
@@ -237,21 +268,20 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
 
       {sum && sum.blockedDueTomorrowCount > 0 && (
         <div className="banner warning" data-testid="vault-blocked-banner" role="status">
-          <div>
-            <div className="banner-title">
-              Import reports {sum.importedPct}% complete, but {sum.blockedDueTomorrowCount} renewals
-              due tomorrow lack a required network transaction reference
-            </div>
+          <div style={{ flex: 1, minWidth: 240 }}>
             <div className="banner-detail">
+              <strong>
+                {sum.importedPct}% imported, yet {sum.blockedDueTomorrowCount} renewals due tomorrow
+                cannot move yet:
+              </strong>{" "}
               Checkout EU (<code className="mono">psp_b</code>) requires{" "}
               <code className="mono">originalNetworkTransactionId</code> for MIT recurring charges.
-              Those {sum.blockedDueTomorrowCount} subscriptions stay safely on valid Adyen EU (
-              <code className="mono">psp_a</code>) until a corrected manifest arrives;{" "}
-              {sum.needsReviewCount} ambiguous/conflicting/unroutable credentials stay in{" "}
+              Those {sum.blockedDueTomorrowCount} stay on valid Adyen EU (
+              <code className="mono">psp_a</code>); {sum.needsReviewCount} stay in{" "}
               <strong>Review Hold</strong>.
             </div>
           </div>
-          <span className="pill pill-warning">STAGED CUTOVER GUARD</span>
+          <span className="pill pill-orange">STAGED CUTOVER GUARD</span>
         </div>
       )}
 
@@ -266,7 +296,7 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
           <div>
             <h2 className="card-title">Subscription Credentials &amp; Renewal Route Assignments</h2>
             <p className="card-sub">
-              Opaque test tokens joined to renewal waves, processor capabilities, and network
+              Opaque test tokens joined to renewal waves, processor requirements, and network
               transaction references.
             </p>
           </div>
@@ -285,6 +315,7 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
             <button
               key={key}
               type="button"
+              aria-pressed={filter === key}
               className={`chip ${filter === key ? "active" : ""}`}
               onClick={() => setFilter(key)}
             >
@@ -346,6 +377,17 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
                             : "pill-danger"
                       }`}
                     >
+                      <span
+                        className={`status-dot ${
+                          s.status === "CUT_OVER_TO_NEW" || s.status === "READY_FOR_CUTOVER"
+                            ? "success"
+                            : s.status === "BLOCKED_MISSING_REF_KEEP_OLD" ||
+                                s.status === "NOT_IMPORTED_KEEP_OLD"
+                              ? "warning"
+                              : "danger"
+                        }`}
+                        aria-hidden="true"
+                      />
                       {s.status}
                     </span>
                   </td>
@@ -366,9 +408,13 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
       <details className="tech-drawer" data-testid="vault-import-drawer">
         <summary>
           <span>Manifest import history &amp; local processor charge ledgers</span>
-          <span className="pill pill-neutral mono">
-            {data?.importLogs.length ?? 0} imports · psp_a={data?.processorLedgers.psp_a_count ?? 0} ·
-            psp_b={data?.processorLedgers.psp_b_count ?? 0}
+          <span className="toolbar-group">
+            <span className="pill pill-neutral mono">
+              {data?.importLogs.length ?? 0} imports · psp_a={data?.processorLedgers.psp_a_count ?? 0} ·
+              psp_b={data?.processorLedgers.psp_b_count ?? 0}
+            </span>
+            <span className="drawer-chevron drawer-chevron-closed">Show details ▾</span>
+            <span className="drawer-chevron drawer-chevron-open">Hide details ▴</span>
           </span>
         </summary>
         <div className="tech-drawer-body">

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import "./workflow.css";
 import type { WorkflowReviewPayload } from "../../shared/types";
 import {
   approveWorkflowDraft,
@@ -17,307 +18,229 @@ function pct(rate: number | null): string {
 export const WorkflowReviewView: React.FC<{ resetEpoch: number }> = ({ resetEpoch }) => {
   const [data, setData] = useState<WorkflowReviewPayload | null>(null);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ kind: "info" | "danger" | "success"; text: string } | null>(null);
-  const [lastProbe, setLastProbe] = useState<{
-    paymentId: string;
-    cohort: string;
-    routingVersion: string;
-    processorId: string;
-    approved: boolean;
-    chargeId: string | null;
-  } | null>(null);
-
-  const load = async () => {
-    const res = await fetchWorkflowReview();
-    if (res.ok) setData(res.data);
-  };
+  const [notice, setNotice] = useState<string | null>(null);
+  const [lastProbe, setLastProbe] = useState<
+    Awaited<ReturnType<typeof sendWorkflowProbePayment>>["data"]["probe"] | null
+  >(null);
 
   useEffect(() => {
+    let disposed = false;
+    setData(null);
     setNotice(null);
     setLastProbe(null);
-    void load();
+    fetchWorkflowReview().then((res) => {
+      if (disposed) return;
+      if (res.ok) setData(res.data);
+      else setNotice(res.error ?? "Could not load the workflow.");
+    }).catch(() => {
+      if (!disposed) setNotice("Could not load the workflow. Refresh to retry.");
+    });
+    return () => { disposed = true; };
   }, [resetEpoch]);
 
-  const handleApprove = async () => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      const res = await approveWorkflowDraft();
-      if (res.ok) {
-        setData(res.data.workflow);
-        setNotice({
-          kind: "success",
-          text: `Approved ${res.data.workflow.draft.versionId} rev ${res.data.workflow.draft.draftRevision} (hash ${res.data.workflow.draft.patchHash}).`
-        });
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
+  if (!data) return <p role="status">{notice ?? "Loading workflow…"}</p>;
 
-  const handleEditDraft = async () => {
-    if (!data) return;
-    setBusy(true);
-    setNotice(null);
-    try {
-      const nextPilot = data.draft.rolloutPolicy.pilotPercent === 25 ? 35 : 25;
-      const res = await editWorkflowDraft({ pilotPercent: nextPilot });
-      if (res.ok) {
-        setData(res.data.workflow);
-        setNotice({
-          kind: "info",
-          text: `Draft updated to rev ${res.data.workflow.draft.draftRevision} (pilot ${nextPilot}%, hash ${res.data.workflow.draft.patchHash}). Any prior approval is now stale.`
-        });
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
+  const { draft, latestApproval: approval, rollout, replay } = data;
+  const policy = rollout?.snapshot.rolloutPolicy ?? draft.rolloutPolicy;
+  const paused = rollout?.status === "PAUSED_GUARDRAIL_BREACH";
+  const running = rollout?.status === "RUNNING";
+  const breach = rollout?.breach;
+  const previous = rollout?.inFlightPayment;
+  const protectedGroup = rollout?.cohorts.find((row) => row.isProtected);
+  const stage = running ? "run-pilot" : paused ? "probe" : approval?.isValidForCurrentDraft ? "launch" : "approve";
+  const history = replay.cohorts.find((row) => row.cohort === policy.protectedCohort);
+  const results = rollout && rollout.pilotTotal > 0;
 
-  const handleLaunch = async () => {
+  const actions = [
+    { id: "approve", label: "Approve draft", disabled: !!approval?.isValidForCurrentDraft, request: approveWorkflowDraft },
+    { id: "edit-draft", label: "Edit draft", disabled: false, request: () =>
+        editWorkflowDraft({ pilotPercent: draft.rolloutPolicy.pilotPercent === 25 ? 35 : 25 }) },
+    { id: "launch", label: "Launch rollout", disabled: !approval || running, request: () => launchWorkflowRollout(approval?.approvalId) },
+    { id: "run-pilot", label: "Run pilot", disabled: !running, request: runWorkflowPilotBatch },
+    { id: "probe", label: "Send next payment", disabled: false, request: async () => {
+      const response = await sendWorkflowProbePayment(policy.protectedCohort);
+      if (response.ok) setLastProbe(response.data.probe);
+      return response;
+    } }
+  ];
+
+  async function run(action: typeof actions[number]) {
     setBusy(true);
     setNotice(null);
     try {
-      const approvalId = data?.latestApproval?.approvalId;
-      const res = await launchWorkflowRollout(approvalId);
-      if (!res.ok) {
-        setNotice({
-          kind: "danger",
-          text: `${res.errorCode || "BLOCKED"}: ${res.error || "Launch blocked."}`
-        });
+      const response = await action.request();
+      if (!response.ok) {
+        const message = response.errorCode === "APPROVAL_STALE_FOR_DRAFT"
+          ? "Launch blocked. Approve the edited draft first."
+          : response.error ?? "The request failed.";
+        setNotice([message, response.errorCode].filter(Boolean).join(" · "));
         return;
       }
-      if (res.data.workflow) {
-        setData(res.data.workflow);
-        const launchedRollout = res.data.workflow.rollout;
-        setNotice({
-          kind: "success",
-          text: `Limited rollout ${res.data.rolloutId} launched on immutable snapshot ${launchedRollout?.workflowVersionId ?? res.data.workflow.draft.versionId} rev ${launchedRollout?.draftRevision ?? res.data.workflow.draft.draftRevision} (floor ${pct(launchedRollout?.snapshot.rolloutPolicy.protectedCohortMinAuthRate ?? res.data.workflow.draft.rolloutPolicy.protectedCohortMinAuthRate)}).`
-        });
-      }
+      if (response.data.workflow) setData(response.data.workflow);
+      if (action.id !== "probe") setLastProbe(null);
+    } catch {
+      setNotice("Could not confirm the change. Refresh to check the saved workflow.");
     } finally {
       setBusy(false);
     }
-  };
+  }
 
-  const handleRunPilot = async () => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      const res = await runWorkflowPilotBatch();
-      if (!res.ok) {
-        setNotice({ kind: "danger", text: res.error || "Pilot run blocked." });
-        return;
-      }
-      setData(res.data.workflow);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleProbeNext = async () => {
-    setBusy(true);
-    try {
-      const res = await sendWorkflowProbePayment("DE_SPARKASSE_DEBIT");
-      if (res.ok) {
-        setLastProbe(res.data.probe);
-        setData(res.data.workflow);
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const rollout = data?.rollout ?? null;
-  const approval = data?.latestApproval ?? null;
-  const isPaused = rollout?.status === "PAUSED_GUARDRAIL_BREACH";
-  const isRunning = rollout?.status === "RUNNING";
-  const isApprovedValid = Boolean(approval?.isValidForCurrentDraft);
-
-  const pilotOverallRate =
-    rollout && rollout.pilotTotal > 0 ? rollout.pilotApproved / rollout.pilotTotal : null;
-  const controlOverallRate =
-    rollout && rollout.controlTotal > 0 ? rollout.controlApproved / rollout.controlTotal : null;
-
-  // Determine the single primary next action so secondary controls stay visually quiet
-  const primaryAction: "approve" | "launch" | "pilot" | "probe" = isRunning
-    ? "pilot"
-    : isPaused
-      ? "probe"
-      : isApprovedValid
-        ? "launch"
-        : "approve";
+  const pilotRate = results ? rollout.pilotApproved / rollout.pilotTotal : null;
+  const controlRate = rollout?.controlTotal ? rollout.controlApproved / rollout.controlTotal : null;
+  const routes = [
+    { name: "Adyen EU", code: "psp_a", version: data.baseline.versionId, share: paused ? 100 : policy.controlPercent },
+    { name: "Checkout EU", code: "psp_b", version: rollout?.workflowVersionId ?? draft.versionId, share: paused ? 0 : policy.pilotPercent }
+  ];
+  const route = rollout?.nextTrafficProcessor === "psp_b" ? routes[1] : routes[0];
+  const rows = rollout && results ? [
+    { name: "Pilot", rate: pilotRate, n: rollout.pilotTotal, ok: rollout.pilotApproved, floor: policy.overallMinAuthRate },
+    { name: "Control", rate: controlRate, n: rollout.controlTotal, ok: rollout.controlApproved, floor: null },
+    ...(protectedGroup ? [{
+      name: protectedGroup.cohortLabel.replace(" (Protected)", ""),
+      rate: protectedGroup.pilotTotal ? protectedGroup.pilotAuthRate : null,
+      n: protectedGroup.pilotTotal,
+      ok: protectedGroup.pilotApproved,
+      floor: policy.protectedCohortMinAuthRate
+    }] : [])
+  ] : [];
 
   return (
-    <section aria-label="Workflow Release Review">
-      {/* Compact Top Control Bar — single clear next action, quiet secondary buttons */}
-      <div className="toolbar" data-testid="wf-toolbar">
-        <div className="toolbar-group">
-          <span className="pill pill-lavender">
-            <span className="status-dot lavender" aria-hidden="true" />
-            Scripted Companion Proposal · wf_v2
-          </span>
-          {data && (
-            <span className="pill pill-neutral mono" data-testid="wf-draft-meta">
-              rev {data.draft.draftRevision} · {data.draft.patchHash}
-            </span>
-          )}
-          {approval ? (
-            <span
-              className={`pill ${approval.isValidForCurrentDraft ? "pill-success" : "pill-danger"}`}
-              data-testid="wf-approval-badge"
-            >
-              {approval.isValidForCurrentDraft
+    <section className="wf" aria-label="Workflow release review">
+      <div data-testid={paused ? "wf-rollout-paused-banner" : undefined}>
+        <div className="scene-head">
+          <div>
+            <h2>{paused ? "Rollout paused" : "Workflow release"}</h2>
+            <p role="status">
+              {paused && breach ? (
+                <>{breach.cohortLabel.replace(" (Protected)", "")} fell below the {pct(breach.threshold)} minimum. New payments return to {route.name}.</>
+              ) : running ? (
+                <>Revision {rollout.draftRevision} is active. Test the approved routes with simulated payments.</>
+              ) : (
+                <>Check the proposed switch from Adyen EU to Checkout EU before moving traffic.</>
+              )}
+            </p>
+          </div>
+          <div className="wf-approval">
+            <span className="wf-key">Draft {draft.draftRevision} · {draft.rolloutPolicy.pilotPercent}% pilot</span>
+            <span data-testid="wf-approval-badge" className={approval?.isValidForCurrentDraft ? "wf-pass" : "wf-warn"}>
+              {!approval ? "Awaiting approval" : approval.isValidForCurrentDraft
                 ? `Approved rev ${approval.approvedDraftRevision}`
-                : `Stale approval (rev ${approval.approvedDraftRevision} ≠ rev ${data?.draft.draftRevision})`}
-            </span>
-          ) : (
-            <span className="pill pill-warning" data-testid="wf-approval-badge">
-              Awaiting approval
-            </span>
-          )}
-        </div>
-
-        <div className="toolbar-group">
-          <button
-            type="button"
-            className={`btn ${primaryAction === "approve" ? "btn-primary" : "btn-subtle"}`}
-            data-testid="wf-approve-btn"
-            disabled={busy || !data}
-            onClick={() => void handleApprove()}
-          >
-            Approve Draft
-          </button>
-          <button
-            type="button"
-            className="btn btn-subtle"
-            data-testid="wf-edit-draft-btn"
-            disabled={busy || !data}
-            onClick={() => void handleEditDraft()}
-          >
-            Edit Draft
-          </button>
-          <button
-            type="button"
-            className={`btn ${primaryAction === "launch" ? "btn-primary" : "btn-subtle"}`}
-            data-testid="wf-launch-btn"
-            disabled={busy || !data || isRunning}
-            onClick={() => void handleLaunch()}
-          >
-            Launch Rollout
-          </button>
-          <button
-            type="button"
-            className={`btn ${primaryAction === "pilot" ? "btn-primary" : "btn-subtle"}`}
-            data-testid="wf-run-pilot-btn"
-            disabled={busy || !rollout || !isRunning}
-            onClick={() => void handleRunPilot()}
-          >
-            Run Pilot Traffic
-          </button>
-          <button
-            type="button"
-            className={`btn ${primaryAction === "probe" ? "btn-primary" : "btn-subtle"}`}
-            data-testid="wf-probe-btn"
-            disabled={busy || !data}
-            onClick={() => void handleProbeNext()}
-          >
-            Send Next Payment
-          </button>
-        </div>
-      </div>
-
-      {/* Action / Stale-Approval Feedback (hidden once paused hero takes focus unless explicit error) */}
-      {notice && (!isPaused || notice.kind === "danger") && (
-        <div className={`banner ${notice.kind}`} data-testid="wf-notice-banner" role="status">
-          <div className="banner-detail">{notice.text}</div>
-        </div>
-      )}
-
-      {/* Signature Paused Hero Verdict — FIRST visual focus in the paused state */}
-      {isPaused && rollout?.breach && (
-        <div className="hero-verdict danger" data-testid="wf-rollout-paused-banner" role="alert">
-          <div className="hero-top">
-            <div>
-              <div className="hero-eyebrow mono">
-                GUARDRAIL BREACH · PINNED SNAPSHOT {rollout.snapshot.workflowVersionId} REV{" "}
-                {rollout.snapshot.draftRevision} ({rollout.snapshot.patchHash})
-              </div>
-              <h2 className="hero-heading">
-                Rollout paused — protected cohort hit{" "}
-                <span className="tabular">{pct(rollout.breach.observedRate)}</span> vs. approved{" "}
-                <span className="tabular">{pct(rollout.breach.threshold)}</span> guardrail
-              </h2>
-            </div>
-            <span className="pill pill-danger">
-              <span className="status-dot danger" aria-hidden="true" />
-              PAUSED · BASELINE RESTORED
+                : `Stale approval (rev ${approval.approvedDraftRevision})`}
             </span>
           </div>
-
-          <div className="hero-metrics">
-            <div className="hero-stat emphasis-danger">
-              <div className="hero-stat-label">{rollout.breach.cohortLabel}</div>
-              <div className="hero-stat-value tabular">
-                {pct(rollout.breach.observedRate)}{" "}
-                <span style={{ fontSize: 14, fontWeight: 600 }} className="mono">
-                  ({rollout.breach.numerator}/{rollout.breach.denominator})
-                </span>
+        </div>
+        <div className="wf-actions" data-testid="wf-toolbar">
+          {actions.map((action) => (
+            <button type="button" key={action.id} data-testid={`wf-${action.id}-btn`}
+              className={`btn ${action.id === stage ? "btn-primary" : ""}`}
+              onClick={() => void run(action)} disabled={busy || action.disabled}>
+              {action.label}
+            </button>
+          ))}
+        </div>
+        {notice && <div role="alert" className="wf-alert" data-testid="wf-notice-banner">{notice}</div>}
+        <div className="wf-board">
+          <div className="wf-map">
+            <h3>{paused ? "Baseline restored" : running ? "Approved allocation" : "Proposed allocation"}</h3>
+            <div className="wf-routes">
+              <div className="wf-origin">
+                <svg aria-hidden="true" viewBox="0 0 24 24" width="26" height="26" stroke="currentColor" strokeWidth="1.7" fill="none">
+                  <rect x="2" y="4.5" width="20" height="15" rx="3"/><path d="M3 10h18M6 15h5"/>
+                </svg>
+                Card payments
               </div>
-              <div className="hero-stat-sub">
-                Below approved <strong className="mono">{pct(rollout.breach.threshold)}</strong>{" "}
-                guardrail (n ≥ {rollout.breach.minSample}) on{" "}
-                <code className="mono">{rollout.breach.routingVersion}</code>
-              </div>
+              <svg className="wf-lines" viewBox="0 0 120 180" preserveAspectRatio="none" aria-hidden="true"
+                key={lastProbe?.paymentId ?? rollout?.status ?? draft.draftRevision}>
+                {routes.map((r, i) => (
+                  <path key={r.code} className={r.share ? i ? "wf-pilot" : "wf-base" : ""}
+                    d={`M0 90 H31 Q57 90 57 ${i ? 116 : 64} V${i ? 119 : 61} Q57 ${i ? 145 : 35} 83 ${i ? 145 : 35} H120`}/>
+                ))}
+              </svg>
+              {routes.map((r) => (
+                <div key={r.code} className={`wf-route ${r.share ? "wf-enabled" : ""}`}>
+                  <div><strong>{r.name}</strong><small>{r.version} · {r.share ? r.code === "psp_a" ? "Baseline" : "Pilot" : "Paused"}</small></div>
+                  <b key={r.share}>{r.share}%</b>
+                </div>
+              ))}
             </div>
-
-            <div className="hero-stat">
-              <div className="hero-stat-label">Overall Pilot vs. Fixed Control</div>
-              <div className="hero-stat-value tabular">
-                {pct(pilotOverallRate)}{" "}
-                <span style={{ fontSize: 13.5, fontWeight: 500, color: "var(--ink-muted)" }}>
-                  vs. {pct(controlOverallRate)}
+            <div className="wf-foot" data-testid="wf-next-route">
+              {lastProbe ? (
+                <span data-testid="wf-probe-result">
+                  <b>{lastProbe.approved ? "Payment approved" : "Payment declined"}</b> · {lastProbe.routingVersion} → {lastProbe.processorId}
                 </span>
-              </div>
-              <div className="hero-stat-sub mono">
-                Pilot {pct(pilotOverallRate)} ({rollout.pilotApproved}/{rollout.pilotTotal}) ·
-                Control {pct(controlOverallRate)} ({rollout.controlApproved}/{rollout.controlTotal})
-              </div>
-            </div>
-
-            <div className="hero-stat emphasis-ok">
-              <div className="hero-stat-label">Next Eligible Traffic</div>
-              <div className="hero-stat-value mono">
-                {rollout.nextTrafficRouteVersion} → {rollout.nextTrafficProcessor}
-              </div>
-              <div className="hero-stat-sub">
-                Baseline restored automatically · in-flight stays pinned to{" "}
-                <code className="mono">{rollout.snapshot.workflowVersionId}</code>
-              </div>
+              ) : (
+                <span>Next test payment · <b>{route.name}</b> ({route.version})</span>
+              )}
             </div>
           </div>
-        </div>
-      )}
-
-      {/* Supporting Evidence: Left = Historical Replay & Diff | Right = Pilot Rollout & Fallback Proof */}
-      <div className="split-2">
-        <div className="card-quiet" style={{ marginBottom: 0 }}>
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Historical Replay (Observed Only · 60 Baseline Inputs)</h2>
-              <p className="card-sub">
-                Same historical inputs replayed through <code className="mono">wf_v1</code> and{" "}
-                <code className="mono">wf_v2</code>. Untried routes stay marked{" "}
-                <strong>Insufficient evidence</strong>.
-              </p>
-            </div>
-            {data && (
-              <span className="pill pill-neutral mono" data-testid="wf-replay-changes">
-                {data.replay.routingChangesCount} / {data.replay.totalTransactions} routes change
-              </span>
+          <div className="wf-analysis">
+            {results ? (
+              <>
+                <h3>Authorization rates</h3>
+                <div className="wf-bars">
+                  {rows.map(({ name, rate, n, ok, floor }) => (
+                    <div key={name} className="wf-row" data-below={floor !== null && rate !== null && rate < floor}>
+                      <div>
+                        <span>{name}</span>
+                        <b data-testid={name === "Pilot" ? "wf-pilot-overall" : undefined}>
+                          {pct(rate)} <small>({ok}/{n})</small>
+                        </b>
+                      </div>
+                      <div className="wf-track">
+                        <div style={{ width: (rate ?? 0) * 100 + "%" }} />
+                        {floor !== null && <i style={{ left: floor * 100 + "%" }} title={"Minimum " + pct(floor)} />}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="wf-foot">Minimums · Pilot {pct(policy.overallMinAuthRate)} · Protected group {pct(policy.protectedCohortMinAuthRate)}</div>
+              </>
+            ) : (
+              <>
+                <h3>Release checks</h3>
+                <div className="wf-checks">
+                  <div><span>Historical routes changing</span><b data-testid="wf-replay-changes">{replay.routingChangesCount} / {replay.totalTransactions}</b></div>
+                  <div><span>Pilot minimum</span><b>{pct(policy.overallMinAuthRate)}</b></div>
+                  <div><span>Protected group minimum</span><b>{pct(policy.protectedCohortMinAuthRate)} <small>after {policy.minSamplePerProtectedCohort} attempts</small></b></div>
+                </div>
+                {history && <div className="wf-foot">
+                  {history.cohortLabel.replace(" (Protected)", "")} · <b className="wf-warn">{history.evidenceStatus === "INSUFFICIENT_EVIDENCE" ? "No history on Checkout EU" : "History available"}</b>
+                </div>}
+              </>
             )}
           </div>
-
+        </div>
+      </div>
+      <div className="wf-context">
+        <span>{rollout ? `Revision ${rollout.draftRevision} · ${policy.pilotPercent}% pilot target. ` : ""}
+          Fixed test samples deliberately include extra pilot payments to exercise the limits.
+        </span>
+        {previous && <span data-testid="wf-inflight-card">
+          {previous.approved ? "Already authorized" : "Previously declined"} · <b>{previous.routingVersion}</b> ({previous.processorId})
+        </span>}
+      </div>
+      <details className="wf-proof">
+        <summary>Routing evidence and approval details</summary>
+        <p data-testid="wf-draft-meta">Scripted Companion proposal · {draft.versionId} rev {draft.draftRevision} · hash {draft.patchHash}</p>
+        <p data-testid="wf-rollout-status">{rollout?.status ?? "NOT_STARTED"} {rollout && `· Snapshot ${rollout.snapshot.patchHash}`}</p>
+        {approval && <p>Approved by {approval.approvedBy} · rev {approval.approvedDraftRevision} · hash {approval.approvedPatchHash}</p>}
+        {previous && <p>Earlier payment · {previous.paymentId} · {previous.processorChargeId ?? previous.declineCode}</p>}
+        {lastProbe && <p>Test payment · {lastProbe.paymentId} · {lastProbe.chargeId ?? "Declined"}</p>}
+        {results && <div className="table-scroll">
+          <table className="data-table" data-testid="wf-pilot-cohort-table">
+            <thead><tr><th>Issuer</th><th>Pilot</th><th>Control</th><th>Protected group</th></tr></thead>
+            <tbody>{rollout.cohorts.map((row) => (
+              <tr key={row.cohort}>
+                <td>{row.cohortLabel}</td>
+                <td>{row.pilotApproved}/{row.pilotTotal} ({pct(row.pilotTotal ? row.pilotAuthRate : null)})</td>
+                <td>{row.controlApproved}/{row.controlTotal} ({pct(row.controlTotal ? row.controlAuthRate : null)})</td>
+                <td>{row.isProtected ? row.breached ? "Below minimum" : "Protected" : "No"}</td>
+              </tr>
+            ))}</tbody>
+          </table>
+        </div>}
+        <h3>Historical routing replay</h3>
+        <p>Routes are replayed on {replay.totalTransactions} baseline inputs. Approval rates come from separate observations on each processor.</p>
           <div className="table-scroll" style={{ marginBottom: 12 }}>
             <table className="data-table" data-testid="wf-replay-table">
               <thead>
@@ -330,7 +253,7 @@ export const WorkflowReviewView: React.FC<{ resetEpoch: number }> = ({ resetEpoc
                 </tr>
               </thead>
               <tbody>
-                {data?.replay.cohorts.map((c) => (
+                {replay.cohorts.map((c) => (
                   <tr
                     key={c.cohort}
                     className={c.evidenceStatus === "INSUFFICIENT_EVIDENCE" ? "row-warn" : ""}
@@ -365,7 +288,7 @@ export const WorkflowReviewView: React.FC<{ resetEpoch: number }> = ({ resetEpoc
           </div>
 
           <div className="diff-list" data-testid="wf-diff-list">
-            {data?.diff.map((d) => (
+            {data.diff.map((d) => (
               <div
                 key={d.ruleId}
                 className={`diff-row ${d.kind === "ADDED" ? "added" : d.kind === "MODIFIED" ? "modified" : ""}`}
@@ -380,164 +303,7 @@ export const WorkflowReviewView: React.FC<{ resetEpoch: number }> = ({ resetEpoc
               </div>
             ))}
           </div>
-        </div>
-
-        <div className="card-quiet" style={{ marginBottom: 0 }}>
-          <div className="card-header">
-            <div>
-              <h2 className="card-title">Simulated Pilot Rollout (Separate from Historical Data)</h2>
-              <p className="card-sub">
-                {rollout ? (
-                  <>
-                    Pinned snapshot:{" "}
-                    <code className="mono">
-                      {rollout.snapshot.workflowVersionId} rev {rollout.snapshot.draftRevision}
-                    </code>{" "}
-                    · {rollout.snapshot.rolloutPolicy.pilotPercent}% pilot · floor{" "}
-                    <strong className="mono">
-                      {pct(rollout.snapshot.rolloutPolicy.protectedCohortMinAuthRate)}
-                    </strong>{" "}
-                    (n ≥ {rollout.snapshot.rolloutPolicy.minSamplePerProtectedCohort}).
-                    {data && data.draft.draftRevision !== rollout.snapshot.draftRevision
-                      ? ` Draft rev ${data.draft.draftRevision} edits apply only to a new rollout.`
-                      : ""}
-                  </>
-                ) : (
-                  <>
-                    Executes live synthetic payments over loopback HTTP against{" "}
-                    <code className="mono">psp_a</code> (control) and{" "}
-                    <code className="mono">psp_b</code> (pilot).
-                  </>
-                )}
-              </p>
-            </div>
-            <span
-              className={`pill ${
-                isPaused ? "pill-danger" : isRunning ? "pill-orange" : "pill-neutral"
-              }`}
-              data-testid="wf-rollout-status"
-            >
-              {rollout ? rollout.status : "NOT_STARTED"}
-            </span>
-          </div>
-
-          <div className="kpi-grid">
-            <div className="kpi-card">
-              <div className="kpi-label">Pilot Headline Auth</div>
-              <div className="kpi-value tabular" data-testid="wf-pilot-overall">
-                {rollout && rollout.pilotTotal > 0 ? pct(pilotOverallRate) : "—"}
-              </div>
-              <div className="kpi-sub mono">
-                {rollout ? `${rollout.pilotApproved}/${rollout.pilotTotal} on wf_v2` : "0 pilot tx"}
-              </div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Fixed Control Group</div>
-              <div className="kpi-value tabular">
-                {rollout && rollout.controlTotal > 0 ? pct(controlOverallRate) : "—"}
-              </div>
-              <div className="kpi-sub mono">
-                {rollout ? `${rollout.controlApproved}/${rollout.controlTotal} on wf_v1` : "0 control tx"}
-              </div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Next Eligible Traffic</div>
-              <div className="kpi-value mono" data-testid="wf-next-route">
-                {rollout ? rollout.nextTrafficRouteVersion : "wf_v1"}
-              </div>
-              <div className="kpi-sub mono">
-                processor: {rollout ? rollout.nextTrafficProcessor : "psp_a"}
-              </div>
-            </div>
-          </div>
-
-          <div className="table-scroll" style={{ marginBottom: 12 }}>
-            <table className="data-table" data-testid="wf-pilot-cohort-table">
-              <thead>
-                <tr>
-                  <th>Cohort</th>
-                  <th>Pilot (wf_v2)</th>
-                  <th>Control (wf_v1)</th>
-                  <th>Guardrail</th>
-                </tr>
-              </thead>
-              <tbody>
-                {!rollout || rollout.pilotTotal === 0 ? (
-                  <tr>
-                    <td colSpan={4} style={{ color: "var(--ink-muted)" }}>
-                      Approve draft → Launch Rollout → Run Pilot Traffic to observe live loopback
-                      processor outcomes.
-                    </td>
-                  </tr>
-                ) : (
-                  rollout.cohorts.map((c) => (
-                    <tr key={c.cohort} className={c.breached ? "row-breach" : ""}>
-                      <td>
-                        <strong>{c.cohortLabel}</strong>
-                      </td>
-                      <td className="mono">
-                        {c.pilotApproved}/{c.pilotTotal} ({pct(c.pilotAuthRate)})
-                      </td>
-                      <td className="mono">
-                        {c.controlApproved}/{c.controlTotal} ({pct(c.controlAuthRate)})
-                      </td>
-                      <td>
-                        {c.breached ? (
-                          <span className="pill pill-danger">
-                            BREACH (&lt;{" "}
-                            {pct(
-                              rollout.breach?.threshold ??
-                                rollout.snapshot.rolloutPolicy.protectedCohortMinAuthRate
-                            )}
-                            )
-                          </span>
-                        ) : (
-                          <span className="pill pill-success">Within threshold</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* In-flight continuity & Next Payment Fallback Proof */}
-          <div className="diff-list">
-            {rollout?.inFlightPayment && (
-              <div className="diff-row" data-testid="wf-inflight-card">
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                  <strong style={{ fontSize: 13 }}>Already-started in-flight payment</strong>
-                  <span className="pill pill-lavender mono">
-                    Pinned to {rollout.inFlightPayment.routingVersion} (
-                    {rollout.inFlightPayment.processorId})
-                  </span>
-                </div>
-                <div className="card-sub mono">
-                  {rollout.inFlightPayment.paymentId} · charge{" "}
-                  {rollout.inFlightPayment.processorChargeId} · stays on original version after pause
-                </div>
-              </div>
-            )}
-            {lastProbe && (
-              <div className="diff-row highlight-ok" data-testid="wf-probe-result">
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                  <strong style={{ fontSize: 13 }}>
-                    Next synthetic eligible payment ({lastProbe.cohort})
-                  </strong>
-                  <span className="pill pill-success mono">
-                    Routed via {lastProbe.routingVersion} → {lastProbe.processorId}
-                  </span>
-                </div>
-                <div className="card-sub mono">
-                  {lastProbe.paymentId} · charge {lastProbe.chargeId} ·{" "}
-                  {lastProbe.approved ? "APPROVED" : "DECLINED"}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
+      </details>
     </section>
   );
 };

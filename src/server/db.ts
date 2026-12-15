@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   MERCHANT_ID,
   MERCHANT_NAME,
+  VAULT_AS_OF_DATE,
   type AgentAdapterKind,
   type AgenticChallengeRecord,
   type AgenticCheckoutRecord,
@@ -373,7 +374,7 @@ export class PrimerWorkbenchStore {
   }
 
   private seedAllInsideTx(): void {
-    const now = "2026-12-10T08:00:00.000Z";
+    const now = VAULT_AS_OF_DATE + "T08:00:00.000Z";
     const v1Hash = computeWorkflowPatchHash(BASELINE_RULES, DEFAULT_ROLLOUT_POLICY);
     const v2Hash = computeWorkflowPatchHash(PROPOSED_V2_RULES, DEFAULT_ROLLOUT_POLICY);
 
@@ -563,7 +564,7 @@ export class PrimerWorkbenchStore {
     diffs.push({
       kind: "MODIFIED",
       ruleId: "rollout_guardrails",
-      summary: `Rollout policy: ${draft.rolloutPolicy.pilotPercent}% pilot / ${draft.rolloutPolicy.controlPercent}% control; auto-pause if ${draft.rolloutPolicy.protectedCohort} < ${(draft.rolloutPolicy.protectedCohortMinAuthRate * 100).toFixed(0)}% (n ≥ ${draft.rolloutPolicy.minSamplePerProtectedCohort})`,
+      summary: `Rollout policy: ${draft.rolloutPolicy.pilotPercent}% pilot / ${draft.rolloutPolicy.controlPercent}% control; pause if overall < ${(draft.rolloutPolicy.overallMinAuthRate * 100).toFixed(0)}% or ${draft.rolloutPolicy.protectedCohort} < ${(draft.rolloutPolicy.protectedCohortMinAuthRate * 100).toFixed(0)}% (n ≥ ${draft.rolloutPolicy.minSamplePerProtectedCohort})`,
       before: `Baseline v1 (100% psp_a · hash ${baseline.patchHash})`,
       after: `Draft v2 rev ${draft.draftRevision} (hash ${draft.patchHash})`
     });
@@ -750,6 +751,7 @@ export class PrimerWorkbenchStore {
   public editWorkflowDraft(patch: {
     pilotPercent?: number;
     protectedCohortMinAuthRate?: number;
+    overallMinAuthRate?: number;
   }): WorkflowVersionRecord {
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -771,7 +773,8 @@ export class PrimerWorkbenchStore {
         ...draft.rolloutPolicy,
         pilotPercent: nextPilot,
         controlPercent: 100 - nextPilot,
-        protectedCohortMinAuthRate: nextThreshold
+        protectedCohortMinAuthRate: nextThreshold,
+        overallMinAuthRate: patch.overallMinAuthRate ?? draft.rolloutPolicy.overallMinAuthRate
       };
       const nextRev = draft.draftRevision + 1;
       const nextHash = computeWorkflowPatchHash(draft.rules, nextPolicy);

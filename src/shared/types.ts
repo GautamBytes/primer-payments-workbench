@@ -109,7 +109,7 @@ export interface RolloutCohortMetric {
 }
 
 export interface RolloutBreachDetail {
-  cohort: IssuerCohortId;
+  cohort: IssuerCohortId | "OVERALL";
   cohortLabel: string;
   numerator: number;
   denominator: number;
@@ -125,7 +125,7 @@ export interface RolloutPaymentEvent {
   cohort: IssuerCohortId;
   amountMinor: number;
   currency: string;
-  assignmentGroup: "PILOT" | "CONTROL" | "BASELINE_FALLBACK" | "INFLIGHT_ORIGINAL";
+  assignmentGroup: "PILOT" | "PROBE" | "CONTROL" | "BASELINE_FALLBACK" | "INFLIGHT_ORIGINAL";
   routingVersion: string;
   processorId: ProcessorId;
   approved: boolean;
@@ -231,6 +231,8 @@ export interface VaultManifestImportLog {
   flaggedReviewCount: number;
   importedAt: string;
 }
+
+export const VAULT_AS_OF_DATE = "2026-12-10";
 
 export interface VaultCutoverSummary {
   totalSubscriptions: number;
@@ -345,6 +347,7 @@ export interface AgenticWorkbenchPayload {
   activeCheckout: AgenticCheckoutRecord | null;
   totalOrdersCount: number;
   pspBChargeCount: number;
+  activeCheckoutChargeCount: number;
   adapterViews: {
     alpha: Record<string, unknown> | null;
     beta: Record<string, unknown> | null;

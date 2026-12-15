@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { VAULT_AS_OF_DATE } from "../shared/types.js";
 import type {
   IssuerCohortId,
   ProcessorId,
@@ -182,7 +183,7 @@ export function buildStablePilotWaveInputs(
     count: number
   ) => {
     for (let i = 1; i <= count; i += 1) {
-      const found = findKeyForBucket(`pay_${cohort.toLowerCase()}_${desired.toLowerCase()}`, desired, cursor);
+      const found = findKeyForBucket(`pay_${rolloutSalt}_${cohort.toLowerCase()}_${desired.toLowerCase()}`, desired, cursor);
       cursor = found.nextIdx;
       results.push({
         paymentKey: found.key,
@@ -202,7 +203,7 @@ export function buildStablePilotWaveInputs(
 
   // Pilot traffic (routes through wf_v2 -> psp_b):
   // FR_BNP_VISA: 10/10 (100%), UK_BARCLAYS_CREDIT: 8/8 (100%), DE_SPARKASSE_DEBIT: 4/6 (66.7% -> breaches 85%!)
-  // Overall pilot: 22/24 = 91.7% (UP vs control ~88%), yet protected cohort breaches!
+  // Overall pilot: 22/24 = 91.7% (vs control 14/17 = 82.4%), yet protected cohort breaches!
   addBatch("FR_BNP_VISA", "EUR", 2400, "PILOT", 10);
   addBatch("UK_BARCLAYS_CREDIT", "GBP", 1900, "PILOT", 8);
   addBatch("DE_SPARKASSE_DEBIT", "EUR", 2400, "PILOT", 6);
@@ -305,6 +306,8 @@ export function classifyVaultSubscription(sub: {
 
 export function buildInitialVaultSubscriptions(): VaultSubscriptionRecord[] {
   const subs: VaultSubscriptionRecord[] = [];
+  const day = Date.parse(VAULT_AS_OF_DATE);
+  const dueDate = (days: number) => new Date(day + days * 86_400_000).toISOString().slice(0, 10);
 
   for (let i = 1; i <= 50; i += 1) {
     const id = `sub_${String(i).padStart(3, "0")}`;
@@ -318,7 +321,7 @@ export function buildInitialVaultSubscriptions(): VaultSubscriptionRecord[] {
         ? "TOMORROW_WAVE_2"
         : "NEXT_WEEK";
     const renewalDueDate =
-      renewalWave === "NEXT_WEEK" ? "2026-12-17" : "2026-12-11";
+      dueDate(renewalWave === "NEXT_WEEK" ? 7 : 1);
 
     const importedIntoVault = i !== 50; // 49 / 50 = 98.0% imported!
     const vaultToken = importedIntoVault ? `tok_primer_v1_${String(i).padStart(3, "0")}` : null;

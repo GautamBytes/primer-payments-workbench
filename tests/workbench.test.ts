@@ -121,6 +121,40 @@ describe("Primer Payments Workbench — Backend, Simulators & State Machine Suit
   });
 
   describe("1. Workflow Release Review", () => {
+    it("keeps diagnostic probes and earlier releases out of each fixed sample", async () => {
+      const post = async (path: string) => {
+        const res = await fetch(wb.baseUrl + "/api/workflow/" + path, { method: "POST" });
+        expect(res.ok).toBe(true);
+        return res.json();
+      };
+      await post("approve");
+      for (let n = 0; n < 2; n++) {
+        await post("rollout/launch");
+        if (n === 1) await post("payment/probe");
+        const { workflow } = await post("rollout/run-pilot");
+        expect(workflow.rollout).toMatchObject({
+          pilotTotal: 24, pilotApproved: 22, controlTotal: 17, controlApproved: 14,
+          breach: { cohort: "DE_SPARKASSE_DEBIT", denominator: 6, numerator: 4 }
+        });
+      }
+    });
+
+    it("pauses on the overall floor even when the protected group passes", async () => {
+      const post = (path: string, body: object = {}) =>
+        fetch(wb.baseUrl + "/api/workflow/" + path, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
+        });
+      await post("draft/edit", { protectedCohortMinAuthRate: 0.50, overallMinAuthRate: 0.95 });
+      const { approval } = await (await post("approve")).json();
+      await post("rollout/launch", { approvalId: approval.approvalId });
+      const { workflow } = await (await post("rollout/run-pilot")).json();
+      expect(workflow.rollout.status).toBe("PAUSED_GUARDRAIL_BREACH");
+      expect(workflow.rollout.breach).toMatchObject({
+        cohort: "OVERALL", numerator: 22, denominator: 24, threshold: 0.95
+      });
+      expect(workflow.rollout.nextTrafficRouteVersion).toBe("wf_v1");
+    });
+
     it("labels untried issuer cohort Insufficient evidence and blocks stale approval after draft edit", async () => {
       const initial = await (await fetch(`${wb.baseUrl}/api/workflow`)).json();
       expect(initial.replay.totalTransactions).toBe(60);
@@ -168,7 +202,7 @@ describe("Primer Payments Workbench — Backend, Simulators & State Machine Suit
       expect(staleErr.errorCode).toBe("APPROVAL_STALE_FOR_DRAFT");
     });
 
-    it("pauses rollout on protected cohort breach despite positive headline, keeps in-flight pinned, and survives server restart", async () => {
+    it("pauses rollout on protected cohort breach despite positive headline, retains the earlier authorization, and survives server restart", async () => {
       // Approve rev 1 and launch
       const appr = await (
         await fetch(`${wb.baseUrl}/api/workflow/approve`, { method: "POST", body: "{}" })
@@ -199,7 +233,7 @@ describe("Primer Payments Workbench — Backend, Simulators & State Machine Suit
       expect(rollout.breach.denominator).toBe(6);
       expect(rollout.breach.threshold).toBe(0.85);
       expect(rollout.breach.routingVersion).toBe("wf_v2");
-      // Already-started in-flight payment remains attached to wf_v2
+      // Previously authorized payment remains attached to wf_v2
       expect(rollout.inFlightPayment.routingVersion).toBe("wf_v2");
       expect(rollout.inFlightPayment.processorId).toBe("psp_b");
 
@@ -778,6 +812,7 @@ describe("Primer Payments Workbench — Backend, Simulators & State Machine Suit
       expect(expiredData.outcome).toBe("CALLBACK_REJECTED_EXPIRED");
       expect(expiredData.agentic.totalOrdersCount).toBe(1);
       expect(expiredData.agentic.pspBChargeCount).toBe(1);
+      expect(expiredData.agentic.activeCheckoutChargeCount).toBe(0);
     });
 
     it("blocks stale callback with zero charges when cart edit wins during pending auth response (Ordering 1)", async () => {
@@ -905,6 +940,9 @@ describe("Primer Payments Workbench — Backend, Simulators & State Machine Suit
           }
         );
         await heldPspAuth.arrived();
+        const pending = await (await fetch(wb.baseUrl + "/api/agentic")).json();
+        expect(pending.activeCheckout.order).toBeFalsy();
+        expect(pending.activeCheckoutChargeCount).toBe(1);
 
         // Confirm SQLite persisted PAYMENT_IN_FLIGHT for rev 1 before processor responds
         const midState = wb.store.getAgenticCheckout(checkoutId)!;

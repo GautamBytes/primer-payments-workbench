@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import type { VaultCutoverPayload } from "../../shared/types";
+import { VAULT_AS_OF_DATE, type VaultCutoverPayload, type VaultInstrumentStatus } from "../../shared/types";
 import {
   cutOverEligibleVault,
   fetchVaultCutover,
@@ -7,69 +7,87 @@ import {
   runVaultRenewals
 } from "../api";
 
+import "./vault.css";
+
+const statusView = {
+  READY_FOR_CUTOVER: { group: "ready", label: "Ready to move", advice: "The vault token and network reference are verified. Move this subscription to Checkout EU." },
+  CUT_OVER_TO_NEW: { group: "ready", label: "Moved", advice: "Checkout EU can process future renewals. Keep any completed renewal on its original receipt." },
+  BLOCKED_MISSING_REF_KEEP_OLD: { group: "legacy", label: "Keep on Adyen", advice: "The original network transaction reference is missing. Keep Adyen EU until the corrected import arrives." },
+  NEEDS_REVIEW_AMBIGUOUS: { group: "review", label: "Ambiguous match", advice: "Two tokens match this subscription. Confirm the correct token before charging." },
+  NEEDS_REVIEW_CONFLICT: { group: "review", label: "Version conflict", advice: "Two imports disagree. Verify the expiry and network reference before charging." },
+  NEEDS_REVIEW_NO_ROUTE: { group: "review", label: "No valid route", advice: "The old token expired and the new route lacks a network reference. Verify the credential before charging." },
+  NOT_IMPORTED_KEEP_OLD: { group: "unimported", label: "Awaiting import", advice: "The vault import is incomplete. Keep Adyen EU until the token is available." }
+} as const satisfies Record<VaultInstrumentStatus, { group: string; label: string; advice: string }>;
+
+const processors = { psp_a: "Adyen EU", psp_b: "Checkout EU", REVIEW_HOLD: "On hold" };
+const date = (value: string) =>
+  new Date(value).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const money = (minor: number, currency: string) =>
+  (minor / 100).toLocaleString("en-GB", { style: "currency", currency, minimumFractionDigits: 0 });
+
 type FilterKind = "FOCUS" | "BLOCKED" | "REVIEW" | "ELIGIBLE" | "ALL";
 
 export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch }) => {
   const [data, setData] = useState<VaultCutoverPayload | null>(null);
   const [filter, setFilter] = useState<FilterKind>("FOCUS");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const load = async () => {
-    const res = await fetchVaultCutover();
-    if (res.ok) setData(res.data);
-  };
-
   useEffect(() => {
+    let active = true;
+    setSelectedId(null);
+    setFilter("FOCUS");
     setNotice(null);
-    void load();
+    setError(null);
+    setData(null);
+    void fetchVaultCutover().then((res) => {
+      if (!active) return;
+      if (res.ok) {
+        setData(res.data);
+        const first = res.data.subscriptions.find(s => s.status === "BLOCKED_MISSING_REF_KEEP_OLD")
+          ?? res.data.subscriptions.find(s => s.status === "NEEDS_REVIEW_NO_ROUTE");
+        setSelectedId(first?.subscriptionId ?? null);
+      } else setError(res.error ?? "Unable to load subscriptions.");
+    }).catch(() => { if (active) setError("Unable to load subscriptions. Refresh to retry."); });
+    return () => { active = false; };
   }, [resetEpoch]);
 
-  const handleCutOver = async () => {
+  const run = async (action: () => Promise<void>) => {
     setBusy(true);
+    setError(null);
+    setNotice(null);
     try {
-      const res = await cutOverEligibleVault();
-      if (res.ok) {
-        setData(res.data.vault);
-        setNotice(
-          `Cut over ${res.data.movedCount} eligible subscription(s) to Checkout EU (psp_b). Blocked and review-held renewals stayed protected.`
-        );
-      }
+      await action();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not complete the request.");
     } finally {
       setBusy(false);
     }
   };
 
-  const handleImport = async (preset: "corrected_v2" | "stale_v1") => {
-    setBusy(true);
-    try {
-      const res = await importVaultManifestPreset(preset);
-      if (res.ok) {
-        setData(res.data.vault);
-        const l = res.data.importLog;
-        setNotice(
-          `Imported ${l.manifestName} (v${l.manifestVersion}): ${l.appliedCount} updated, ${l.unchangedCount} unchanged, ${l.skippedOlderCount} older rows ignored.`
-        );
-      }
-    } finally {
-      setBusy(false);
-    }
+  const moveEligible = async () => {
+    const res = await cutOverEligibleVault();
+    if (!res.ok) throw new Error(res.error ?? "Could not switch processors.");
+    setData(res.data.vault);
+    setNotice(`Cut over ${res.data.movedCount} eligible subscriptions to Checkout EU.`);
   };
 
-  const handleRunRenewals = async (wave: "TOMORROW_WAVE_1" | "ALL_TOMORROW") => {
-    setBusy(true);
-    try {
-      const res = await runVaultRenewals(wave);
-      if (res.ok) {
-        setData(res.data.vault);
-        const s = res.data.runSummary;
-        setNotice(
-          `Renewals (${s.wave}): ${s.chargedNew} charged on new processor (psp_b), ${s.chargedOld} charged on old processor (psp_a), ${s.idempotentSkipped} already charged (idempotent skip), ${s.heldForReview} held in review.`
-        );
-      }
-    } finally {
-      setBusy(false);
-    }
+  const importFile = async (preset: "corrected_v2" | "stale_v1") => {
+    const res = await importVaultManifestPreset(preset);
+    if (!res.ok) throw new Error(res.error ?? "Could not import the manifest.");
+    setData(res.data.vault);
+    const log = res.data.importLog;
+    setNotice(`Manifest v${log.manifestVersion} · ${log.appliedCount} updated, ${log.unchangedCount} unchanged, ${log.skippedOlderCount} older rows ignored.`);
+  };
+
+  const renew = async (wave: "TOMORROW_WAVE_1" | "ALL_TOMORROW") => {
+    const res = await runVaultRenewals(wave);
+    if (!res.ok) throw new Error(res.error ?? "Could not process renewals.");
+    setData(res.data.vault);
+    const s = res.data.runSummary;
+    setNotice(`${s.chargedNew} charged on new processor, ${s.chargedOld} charged on old processor, ${s.idempotentSkipped} already paid, ${s.heldForReview} held for review.`);
   };
 
   const visibleSubs = useMemo(() => {
@@ -103,149 +121,111 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
       .sort((a, b) => priority(a.status) - priority(b.status));
   }, [data, filter]);
 
-  const sum = data?.summary;
+  if (!data) return <div role="status">{error ?? "Loading subscriptions…"}</div>;
 
-  // Single visually prominent next action at each stage of the staged cutover
-  const primaryAction: "cutover" | "wave1" | "importV2" | "allTomorrow" = !sum
-    ? "cutover"
-    : sum.cutOverCount === 0
-      ? "cutover"
-      : sum.blockedDueTomorrowCount > 0 && sum.totalSuccessfulCharges === 0
-        ? "wave1"
-        : sum.blockedDueTomorrowCount > 0
-          ? "importV2"
-          : sum.cutOverCount < sum.readyToRenewNewCount
-            ? "cutover"
-            : "allTomorrow";
+  const { summary: sum, subscriptions } = data;
+  const selected = subscriptions.find(s => s.subscriptionId === selectedId)
+    ?? subscriptions[0];
+  const readiness = sum.totalSubscriptions ? Math.round(100 * sum.readyToRenewNewCount / sum.totalSubscriptions) : 0;
+  const due = subscriptions.filter(s => s.renewalWave !== "NEXT_WEEK");
+  const outstanding = due.filter(s => s.status === "BLOCKED_MISSING_REF_KEEP_OLD" && !s.chargeCount && !s.pendingChargeProcessor);
+  const totals = new Map<string, number>();
+  for (const s of outstanding) totals.set(s.currency, (totals.get(s.currency) ?? 0) + s.amountMinor);
+
+  const actions = [
+    { id: "cutover", label: "Move eligible", invoke: moveEligible },
+    { id: "run-w1", label: "Run wave 1", invoke: () => renew("TOMORROW_WAVE_1") },
+    { id: "import-v2", label: "Import corrections", invoke: () => importFile("corrected_v2") },
+    { id: "run-all", label: "Run all renewals", invoke: () => renew("ALL_TOMORROW") },
+    { id: "import-v1", label: "Replay v1", invoke: () => importFile("stale_v1") }
+  ] as const;
+  const next = sum.cutOverCount < sum.readyToRenewNewCount ? "cutover"
+    : !sum.blockedDueTomorrowCount ? "run-all"
+    : sum.totalSuccessfulCharges ? "import-v2" : "run-w1";
 
   return (
-    <section aria-label="Vault Cutover Readiness">
-      <div className="toolbar" data-testid="vault-toolbar">
-        <div className="toolbar-group">
-          <button
-            type="button"
-            className={`btn ${primaryAction === "cutover" ? "btn-primary" : "btn-subtle"}`}
-            data-testid="vault-cutover-btn"
-            disabled={busy || !data}
-            onClick={() => void handleCutOver()}
-          >
-            Cut Over Eligible
-          </button>
-          <button
-            type="button"
-            className={`btn ${primaryAction === "wave1" ? "btn-primary" : "btn-subtle"}`}
-            data-testid="vault-run-w1-btn"
-            disabled={busy || !data}
-            onClick={() => void handleRunRenewals("TOMORROW_WAVE_1")}
-          >
-            Run Wave 1 Renewals
-          </button>
-          <button
-            type="button"
-            className={`btn ${primaryAction === "importV2" ? "btn-primary" : "btn-subtle"}`}
-            data-testid="vault-import-v2-btn"
-            disabled={busy || !data}
-            onClick={() => void handleImport("corrected_v2")}
-          >
-            Import Corrected Manifest (v2)
-          </button>
-          <button
-            type="button"
-            className={`btn ${primaryAction === "allTomorrow" ? "btn-primary" : "btn-subtle"}`}
-            data-testid="vault-run-all-btn"
-            disabled={busy || !data}
-            onClick={() => void handleRunRenewals("ALL_TOMORROW")}
-          >
-            Run / Rerun All Tomorrow Renewals
-          </button>
+    <section className="vault-view" aria-label="Vault Cutover Readiness">
+      <div className="scene-head">
+        <div>
+          <h2>Vault migration</h2>
+          <p>Check who can renew on Checkout EU before switching processors.</p>
         </div>
-
-        <div className="toolbar-group">
-          <button
-            type="button"
-            className="btn btn-subtle btn-sm"
-            data-testid="vault-import-v1-btn"
-            disabled={busy || !data}
-            onClick={() => void handleImport("stale_v1")}
-          >
-            Replay Older Manifest (v1)
+        <span className="vault-date">Simulation · {date(VAULT_AS_OF_DATE)}</span>
+      </div>
+      <div className="vault-tools" data-testid="vault-toolbar">
+        {actions.map(({ id, label, invoke }) => (
+          <button key={id} type="button" className={`btn ${id === next ? "btn-primary" : ""}`}
+            data-testid={`vault-${id}-btn`} disabled={busy} onClick={() => void run(invoke)}>
+            {label}
           </button>
+        ))}
+      </div>
+      {error && <div className="banner danger" role="alert">{error}</div>}
+      <div className="vault-board" data-testid="vault-kpi-grid">
+        <div className="vault-overview">
+          <div className="vault-figures">
+            <div>
+              Imported into vault
+              <div data-testid="vault-imported-kpi"><strong>{sum.importedPct}%</strong>{" "}({sum.importedCount}/{sum.totalSubscriptions})</div>
+            </div>
+            <div>
+              Ready for Checkout EU
+              <div data-testid="vault-ready-kpi"><strong>{readiness}%</strong>{" "}({sum.readyToRenewNewCount}/{sum.totalSubscriptions})</div>
+            </div>
+          </div>
+          <div className="vault-map" role="group" aria-label="Select a subscription to inspect">
+            {subscriptions.map(s => {
+              const info = statusView[s.status];
+              const title = `${s.subscriptionId} · ${info.label} · ${money(s.amountMinor, s.currency)}`;
+              return <button type="button" key={s.subscriptionId} title={title} aria-label={title}
+                data-group={info.group} data-testid={`vault-dot-${s.subscriptionId}`}
+                aria-pressed={selected?.subscriptionId === s.subscriptionId}
+                onClick={() => setSelectedId(s.subscriptionId)} />;
+            })}
+          </div>
+          <div className="vault-key">
+            <span data-group="ready">{sum.readyToRenewNewCount} ready</span>
+            <span data-group="legacy" data-testid="vault-blocked-kpi">{sum.blockedDueTomorrowCount} need Adyen</span>
+            <span data-group="review" data-testid="vault-review-kpi">{sum.needsReviewCount} in review</span>
+            <span data-group="unimported">{sum.notImportedCount} awaiting import</span>
+          </div>
+          <div className="vault-impact" data-testid="vault-blocked-banner" role="status">
+            <span>{outstanding.length
+              ? `${outstanding.length} upcoming renewals need Adyen EU until references arrive.`
+              : sum.blockedDueTomorrowCount
+                ? "No unprocessed renewals left in the missing reference group."
+                : "All missing references for the Adyen fallback group are resolved."}</span>
+            <strong data-testid="vault-outstanding-value">{Array.from(totals, ([cur, amount]) => money(amount, cur)).join(" + ")}</strong>
+          </div>
+        </div>
+        {selected && (
+          <aside className="vault-detail" aria-live="polite" data-testid="vault-inspector" id="vault-inspector" tabIndex={-1}>
+            <div className="vault-caption">Subscription inspector <span>{selected.subscriptionId}</span></div>
+            <h3>{selected.planName} <span>{money(selected.amountMinor, selected.currency)}</span></h3>
+            <dl>
+              <div><dt>Renewal date</dt><dd>{date(selected.renewalDueDate)}</dd></div>
+              <div><dt>Current route</dt><dd>{processors[selected.activeRoute]}</dd></div>
+              <div><dt>Network reference</dt><dd>{selected.originalNetworkTransactionId ? "Verified" : "Missing"}</dd></div>
+              <div><dt>Renewal charges</dt><dd>{selected.pendingChargeProcessor
+                ? "Pending on " + processors[selected.pendingChargeProcessor]
+                : selected.chargeCount + (selected.lastChargeProcessor ? " on " + processors[selected.lastChargeProcessor] : "")}</dd></div>
+            </dl>
+            <div key={selected.subscriptionId + selected.status} className="vault-advice" data-group={statusView[selected.status].group}>
+              <strong>{statusView[selected.status].label}</strong> · {statusView[selected.status].advice}
+            </div>
+          </aside>
+        )}
+        <div className="vault-ledger">
+          <span><strong>{sum.cutOverCount}</strong> moved to Checkout EU</span>
+          <span><strong data-testid="vault-charges-kpi">{sum.totalSuccessfulCharges}</strong> charged out of {due.length} due tomorrow</span>
+          <span><strong>{sum.duplicateChargeCount}</strong> duplicates</span>
+          <small>psp_a: {sum.chargesOnOldProcessor} · psp_b: {sum.chargesOnNewProcessor} · dups: {sum.duplicateChargeCount}</small>
         </div>
       </div>
-
-      {/* Main Comparison Band: 98% Imported vs. 8 Renewals Blocked + Supporting Metrics */}
-      {sum && (
-        <div className="vault-hero-grid" data-testid="vault-kpi-grid">
-          <div className="kpi-card hero-compare">
-            <div>
-              <div className="kpi-label">Imported into Primer Vault</div>
-              <div className="kpi-value-lg tabular" data-testid="vault-imported-kpi">
-                {sum.importedPct}%{" "}
-                <span style={{ fontSize: 15, fontWeight: 500, color: "var(--ink-muted)" }} className="mono">
-                  ({sum.importedCount}/{sum.totalSubscriptions})
-                </span>
-              </div>
-            </div>
-            <div className="kpi-sub">Manifest export count alone hides renewal gaps</div>
-          </div>
-
-          <div
-            className={`kpi-card ${
-              sum.blockedDueTomorrowCount > 0 ? "hero-compare-blocked" : "hero-compare-clear"
-            }`}
-          >
-            <div>
-              <div className="kpi-label">Renewals Blocked Tomorrow</div>
-              <div className="kpi-value-lg tabular" data-testid="vault-blocked-kpi">
-                {sum.blockedDueTomorrowCount}{" "}
-                <span style={{ fontSize: 15, fontWeight: 600 }}>
-                  {sum.blockedDueTomorrowCount === 1 ? "renewal blocked" : "renewals blocked"}
-                </span>
-              </div>
-            </div>
-            <div className="kpi-sub">
-              {sum.blockedDueTomorrowCount > 0
-                ? "Missing originalNetworkTransactionId · held safely on psp_a"
-                : "All corrected references verified for psp_b"}
-            </div>
-          </div>
-
-          <div className="kpi-card">
-            <div>
-              <div className="kpi-label">Ready to Renew (New Route)</div>
-              <div className="kpi-value tabular" data-testid="vault-ready-kpi">
-                {sum.readyToRenewNewCount}/{sum.totalSubscriptions}
-              </div>
-            </div>
-            <div className="kpi-sub mono">Cut over to psp_b: {sum.cutOverCount}</div>
-          </div>
-
-          <div className="kpi-card">
-            <div>
-              <div className="kpi-label">Quarantined for Review</div>
-              <div className="kpi-value tabular" data-testid="vault-review-kpi">
-                {sum.needsReviewCount}
-              </div>
-            </div>
-            <div className="kpi-sub">Ambiguous, conflict, or no route</div>
-          </div>
-
-          <div className={`kpi-card ${sum.duplicateChargeCount > 0 ? "emphasis-danger" : ""}`}>
-            <div>
-              <div className="kpi-label">Simulated Renewal Charges</div>
-              <div className="kpi-value tabular" data-testid="vault-charges-kpi">
-                {sum.totalSuccessfulCharges}
-              </div>
-            </div>
-            <div className="kpi-sub mono">
-              psp_a: {sum.chargesOnOldProcessor} · psp_b: {sum.chargesOnNewProcessor} ·{" "}
-              <span style={{ whiteSpace: "nowrap" }}>dups: {sum.duplicateChargeCount}</span>
-              {sum.pendingRenewalCount > 0 ? ` · pending: ${sum.pendingRenewalCount}` : ""}
-            </div>
-          </div>
-        </div>
-      )}
-
+      <div role="status" className="vault-note" data-testid="vault-notice-banner">
+        {busy ? "Updating…" : notice ?? "Each dot is a subscription. Select one to inspect its route and renewal details."}
+        {sum.pendingRenewalCount > 0 && ` ${sum.pendingRenewalCount} pending.`}
+      </div>
       {sum && sum.duplicateChargeCount > 0 && (
         <div className="banner danger" data-testid="vault-duplicate-banner" role="alert">
           <div>
@@ -266,35 +246,10 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
         </div>
       )}
 
-      {sum && sum.blockedDueTomorrowCount > 0 && (
-        <div className="banner warning" data-testid="vault-blocked-banner" role="status">
-          <div style={{ flex: 1, minWidth: 240 }}>
-            <div className="banner-detail">
-              <strong>
-                {sum.importedPct}% imported, yet {sum.blockedDueTomorrowCount} renewals due tomorrow
-                cannot move yet:
-              </strong>{" "}
-              Checkout EU (<code className="mono">psp_b</code>) requires{" "}
-              <code className="mono">originalNetworkTransactionId</code> for MIT recurring charges.
-              Those {sum.blockedDueTomorrowCount} stay on valid Adyen EU (
-              <code className="mono">psp_a</code>); {sum.needsReviewCount} stay in{" "}
-              <strong>Review Hold</strong>.
-            </div>
-          </div>
-          <span className="pill pill-orange">STAGED CUTOVER GUARD</span>
-        </div>
-      )}
-
-      {notice && (
-        <div className="banner info" data-testid="vault-notice-banner" role="status">
-          <div className="banner-detail">{notice}</div>
-        </div>
-      )}
-
       <div className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">Subscription Credentials &amp; Renewal Route Assignments</h2>
+            <h2 className="card-title">Subscription records</h2>
             <p className="card-sub">
               Opaque test tokens joined to renewal waves, processor requirements, and network
               transaction references.
@@ -305,10 +260,10 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
         <div className="chip-row" role="group" aria-label="Filter subscriptions">
           {(
             [
-              ["FOCUS", "Tomorrow & Review Focus"],
-              ["BLOCKED", `Blocked Missing Ref (${sum?.blockedMissingRefCount ?? 0})`],
+              ["FOCUS", "Upcoming & exceptions"],
+              ["BLOCKED", `Missing reference (${sum?.blockedMissingRefCount ?? 0})`],
               ["REVIEW", `Needs Review (${sum?.needsReviewCount ?? 0})`],
-              ["ELIGIBLE", `Eligible / Cut Over (${sum?.readyToRenewNewCount ?? 0})`],
+              ["ELIGIBLE", `Ready or moved (${sum?.readyToRenewNewCount ?? 0})`],
               ["ALL", `All (${sum?.totalSubscriptions ?? 0})`]
             ] as Array<[FilterKind, string]>
           ).map(([key, label]) => (
@@ -351,7 +306,11 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
                   }
                 >
                   <td>
-                    <strong className="mono">{s.subscriptionId}</strong>
+                    <button type="button" className="vault-record mono"
+                      onClick={() => {
+                        setSelectedId(s.subscriptionId);
+                        document.getElementById("vault-inspector")?.focus();
+                      }}>{s.subscriptionId}</button>
                     <div className="card-sub">
                       {s.scheme} · {(s.amountMinor / 100).toFixed(2)} {s.currency} (v{s.manifestVersion})
                     </div>
@@ -388,7 +347,7 @@ export const VaultCutoverView: React.FC<{ resetEpoch: number }> = ({ resetEpoch 
                         }`}
                         aria-hidden="true"
                       />
-                      {s.status}
+                      {statusView[s.status].label}
                     </span>
                   </td>
                   <td className="mono">{s.activeRoute}</td>

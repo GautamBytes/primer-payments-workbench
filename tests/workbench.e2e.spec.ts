@@ -5,7 +5,7 @@ import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
 const REPO_ROOT = process.cwd();
-const SCREENSHOTS_DIR = path.join(REPO_ROOT, "docs", "screenshots");
+const SCREENSHOTS_DIR = path.join(REPO_ROOT, "test-results", "screenshots");
 
 async function startBuiltServer(ports: {
   web: number;
@@ -128,7 +128,7 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
     page
   }) => {
     const guards = attachNetworkAndConsoleGuards(page, [409]);
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1440, height: 810 });
     await page.goto(baseUrl);
 
     await expect(page.getByTestId("prototype-disclosure")).toContainText(
@@ -167,7 +167,7 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
     await expect(page.getByTestId("wf-rollout-paused-banner")).toContainText("wf_v1");
     await expect(page.getByTestId("wf-inflight-card")).toContainText("wf_v2");
 
-    // Verify the paused hero appears cleanly near the top of the 1440x900 viewport
+    // Verify the paused hero appears cleanly near the top of the 1440x810 viewport
     const pausedBox = await page.getByTestId("wf-rollout-paused-banner").boundingBox();
     expect(pausedBox).not.toBeNull();
     expect(pausedBox!.y).toBeLessThan(180);
@@ -178,6 +178,7 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
 
     // Capture Screenshot 1 at 1440 x 900
     await page.screenshot({
+      animations: "disabled",
       path: path.join(SCREENSHOTS_DIR, "01-workflow-rollout-pause.png")
     });
 
@@ -193,7 +194,7 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
     page
   }) => {
     const guards = attachNetworkAndConsoleGuards(page, []);
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1440, height: 810 });
     await page.goto(baseUrl);
     await page.getByTestId("tab-vault").click();
 
@@ -202,11 +203,18 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
     await expect(page.getByTestId("vault-blocked-kpi")).toContainText("8");
     await expect(page.getByTestId("vault-review-kpi")).toContainText("5");
     await expect(page.getByTestId("vault-blocked-banner")).toBeVisible();
+    const value = page.getByTestId("vault-outstanding-value");
+    await expect(value).toHaveText("€418 + £24");
+    await page.getByTestId("vault-dot-sub_045").click();
+    await expect(page.getByTestId("vault-inspector")).toContainText("Ambiguous match");
+    await page.getByTestId("vault-dot-sub_037").click();
+    await expect(page.getByTestId("vault-inspector")).toContainText("Keep on Adyen");
     await expect(page.getByTestId("vault-row-sub_037")).toContainText("MISSING");
 
     // Capture Screenshot 2: Blocked renewal cohort visibly highlighted at 1440 x 900
     await page.screenshot({
-      path: path.join(SCREENSHOTS_DIR, "02-vault-blocked-renewals.png")
+      animations: "disabled",
+      path: path.join(SCREENSHOTS_DIR, "02-vault-readiness.png")
     });
 
     // Cut over eligible 36 -> run Wave 1 renewals across psp_a & psp_b
@@ -217,10 +225,13 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
     await expect(page.getByTestId("vault-notice-banner")).toContainText("6 charged on new processor");
     await expect(page.getByTestId("vault-notice-banner")).toContainText("4 charged on old processor");
 
+    await expect(value).toHaveText("€221");
     // Import corrected manifest v2 -> replay v2 (unchanged) -> replay older v1 (skipped)
     await page.getByTestId("vault-import-v2-btn").click();
     await expect(page.getByTestId("vault-blocked-kpi")).toContainText("0");
     await expect(page.getByTestId("vault-ready-kpi")).toContainText("44/50");
+    await expect(value).toBeEmpty();
+    await expect(page.getByTestId("vault-inspector")).toContainText("Ready to move");
 
     await page.getByTestId("vault-import-v2-btn").click();
     await expect(page.getByTestId("vault-notice-banner")).toContainText("0 updated, 8 unchanged");
@@ -244,7 +255,7 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
     page
   }) => {
     const guards = attachNetworkAndConsoleGuards(page, [409, 410]);
-    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.setViewportSize({ width: 1440, height: 810 });
     await page.goto(baseUrl);
     await page.getByTestId("tab-agentic").click();
 
@@ -274,6 +285,7 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
 
     // Capture Screenshot 3: Checkout awaiting fresh confirmation at 1440 x 900
     await page.screenshot({
+      animations: "disabled",
       path: path.join(SCREENSHOTS_DIR, "03-agentic-fresh-confirmation.png")
     });
 
@@ -291,6 +303,7 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
     await expect(page.getByTestId("agentic-order-count")).toContainText("Orders: 1");
     await expect(page.getByTestId("agentic-charge-count")).toContainText("PSP B Charges: 1");
 
+    await expect(page.getByTestId("agentic-active-ledger")).toHaveText("1 charge · 1 order");
     // Open Technical details via keyboard Enter and verify raw JSON parity payloads become visible
     await page.getByTestId("agentic-tech-summary").focus();
     await page.keyboard.press("Enter");
@@ -314,19 +327,50 @@ test.describe("Primer Payments Workbench — Production Build Playwright E2E", (
     await page.getByTestId("agent-expire-btn").click();
     await page.getByTestId("agent-deliver-active-cb").click();
     await expect(page.getByTestId("agentic-status-pill")).toContainText("EXPIRED");
+    await expect(page.getByTestId("agentic-active-ledger")).toHaveText("0 charges · 0 orders");
     await expect(page.getByTestId("agentic-order-count")).toContainText("Orders: 1");
     await expect(page.getByTestId("agentic-charge-count")).toContainText("PSP B Charges: 1");
 
     guards.assertClean();
   });
 
-  test("Responsive & layout check: 1440x900 and 390x844 have zero horizontal overflow, unclipped controls, and keyboard focus across all three screens", async ({
+  test("Checkout deep link, navigation, and full reset at 720p", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto(baseUrl + "/#checkout");
+    const byId = (name: string) => page.getByTestId(name);
+    for (const id of ["agent-start-alpha", "agent-update-cart", "agent-deliver-orig-cb",
+      "agent-confirm-fresh", "agent-deliver-active-cb", "agent-retry-alpha"]) {
+      await expect(byId(id)).toBeInViewport({ ratio: 1 });
+      await byId(id).click();
+    }
+    await expect(byId("agentic-active-ledger")).toHaveText("1 charge · 1 order");
+    await byId("tab-workflow").click();
+    for (const id of ["wf-approve-btn", "wf-launch-btn", "wf-run-pilot-btn", "wf-probe-btn"]) {
+      await byId(id).click();
+    }
+    await expect(byId("wf-probe-result")).toBeInViewport({ ratio: 1 });
+    await byId("tab-vault").click();
+    await expect(byId("vault-outstanding-value")).toBeInViewport({ ratio: 1 });
+    await byId("vault-cutover-btn").click();
+    await byId("vault-run-w1-btn").click();
+    await expect(byId("vault-outstanding-value")).toHaveText("€221");
+    await byId("reset-demo-btn").click();
+    await expect(byId("vault-outstanding-value")).toHaveText("€418 + £24");
+    await page.goBack();
+    await expect(byId("wf-approval-badge")).toHaveText("Awaiting approval");
+    await page.goBack();
+    await expect(byId("agentic-active-ledger")).toHaveText("0 charges · 0 orders");
+    await expect(byId("agent-start-alpha")).toHaveText("Start checkout");
+  });
+
+  test("Responsive & layout check: 1440x810 and 390x844 have zero horizontal overflow, unclipped controls, and keyboard focus across all three screens", async ({
     page
   }) => {
     const guards = attachNetworkAndConsoleGuards(page, []);
 
     for (const vp of [
-      { width: 1440, height: 900 },
+      { width: 1440, height: 810 },
+      { width: 1280, height: 720 },
       { width: 390, height: 844 }
     ]) {
       await page.setViewportSize(vp);

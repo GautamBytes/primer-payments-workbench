@@ -1,80 +1,58 @@
 # Primer Payments Workbench
 
-> **Independent prototype · simulated payments.** Not affiliated with or endorsed by Primer. Runs strictly locally on loopback (`127.0.0.1`) with opaque test tokens, fictional merchant records (**Nordic Cloud Audio**), SQLite WAL persistence, and local HTTP processor and authentication simulators. Makes zero live Primer, processor, bank, or model API calls.
+An independent prototype for a fictional subscription merchant, Nordic Cloud Audio. Three workflows use the same local payment simulators to explore changes to a cart, a routing policy and a subscription vault.
 
-Three connected merchant workflows exploring how Primer’s orchestration, standalone vault, and future agentic commerce flows can enforce safe state transitions and verifiable failure handling:
+All customer records, payment methods, agent adapters and processor responses are simulated. The app uses no live credentials or external payment services. It is unaffiliated with Primer.
 
-1. **Workflow Release Review (Lead Demo)** *(Proposed feature extending Primer Workflows, Companion & Autopilot)*
-   - A scripted local proposer emits a typed Workflow patch (`wf_v2`) moving three EU/UK issuer cohorts from `psp_a` (Adyen EU Legacy Sim) to `psp_b` (Checkout EU Target Sim).
-   - **Historical Replay** runs 60 historical inputs through `wf_v1` and `wf_v2`, strictly separated from pilot runs, and labels untried routes (`DE · Sparkasse Debit` on `psp_b`) **`Insufficient evidence`**.
-   - **Approval Binding:** Approving binds to `(versionId, draftRevision, patchHash)`. Editing the draft after approval bumps the revision/hash and causes launch with the old approval to reject with `HTTP 409 APPROVAL_STALE_FOR_DRAFT`.
-   - **Guarded Pilot Rollout:** Executes stable-bucket control (`wf_v1` → `psp_a`) and pilot (`wf_v2` → `psp_b`) payments over loopback HTTP. Overall pilot authorization improves (`22/24 = 91.7%`), but protected cohort `DE · Sparkasse Debit` hits `4/6 (66.7%) < 85%` threshold and **automatically pauses expansion** (`PAUSED_GUARDRAIL_BREACH`). New eligible traffic returns to `wf_v1` (`psp_a`) while already-started in-flight payments remain pinned to `wf_v2`.
+## Run locally
 
-2. **Vault Cutover Readiness (Renewal Continuity)** *(Proposed feature extending Standalone Primer Vault & Token Migration)*
-   - Joins 50 synthetic subscription credentials (`sub_001`–`sub_050`) across migration manifests, renewal schedules, opaque vault tokens, destination processor recurring requirements (`originalNetworkTransactionId`), and legacy token validity.
-   - Separates **`Imported: 98% (49/50)`** from **`Ready to Renew on New Route: 36/50`**, highlighting **`8` renewals due tomorrow missing a required network transaction reference** (kept safely on valid `psp_a`) and **`5` quarantined for review** (`2` ambiguous mappings, `2` conflicting versions, `1` no usable route because legacy token expired).
-   - Ingesting corrected `manifest_v2` advances only the 8 fixed subscriptions while leaving unrelated assignments untouched; replaying `manifest_v2` is idempotent; importing older `manifest_v1` never overwrites verified `v2` mappings; rerunning renewals produces **at most 1 successful simulated charge per renewal** across SQLite and both loopback PSP ledgers.
+Use Node.js 22.15 or later and npm.
 
-3. **Agentic Checkout Handoff (Future Product Demo)** *(Proposed multi-adapter checkout state machine)*
-   - Normalizes **Mock Adapter A (`mock_alpha_v1`, snake_case)** and **Mock Adapter B (`mock_beta_v2`, camelCase)** into one merchant checkout state machine backed by the local Auth Simulator (`127.0.0.1:4523`) and `psp_b` (`127.0.0.1:4522`).
-   - Processor returns `SHOPPER_ACTION_REQUIRED`; Auth Simulator binds an HMAC-signed challenge strictly to `(merchantId, checkoutId, cartRevision, amountMinor, currency, expiresAt)`.
-   - Changing the cart mid-challenge (`rev 1 €149.00 → rev 2 €229.00`) causes the original `rev 1` callback to reject (`HTTP 409 CALLBACK_REJECTED_CART_MISMATCH`) with **0 charges and 0 orders**, requiring fresh shopper confirmation and authentication.
-   - Proves idempotency under duplicate callbacks, out-of-order late callbacks, and agent retries (strictly **1 charge and 1 order**), rejects expired handoffs (`HTTP 410`) with **0 charges**, and serves the exact same final result from Merchant API and both mock adapters.
-
----
-
-## What Is Proposed vs. Simulated
-
-| Layer | Implementation |
-| --- | --- |
-| State machine, approval hashing, SQLite WAL persistence, idempotency | **Real** local Express 5 + Node.js 22 `node:sqlite` (`WAL`, `BEGIN IMMEDIATE`) |
-| Processor A (`psp_a`), Processor B (`psp_b`), Auth/3DS Simulator | **Real** separate loopback HTTP servers (`127.0.0.1:4521–4523`) with independent charge ledgers and HMAC-signed proofs |
-| Agent Adapter A (`mock_alpha_v1`) & Adapter B (`mock_beta_v2`) | **Mock adapters** with distinct synthetic request/response schemas normalizing into one checkout state machine |
-| Merchant, tokens, cards, historical/pilot outcomes, manifests | **Simulated** synthetic fixtures (`tok_primer_...`, `ntid_...`) — zero real PII or cardholder data |
-
----
-
-## Quick Start & Commands
-
-Requires **Node.js 22+**.
-
-```bash
-npm install
+```sh
+npm ci
 npm run build
-
-# Start workbench + local loopback PSP A, PSP B, and Auth Simulator with a disposable SQLite DB
-PRIMER_WORKBENCH_DB=/tmp/primer-demo.sqlite npm start
+npm start
 ```
 
-Open **`http://127.0.0.1:4520`** (or click **Reset Demo** in the top-right bar at any time).
+Open [Checkout](http://127.0.0.1:4520/#checkout), [Workflows](http://127.0.0.1:4520/#workflows) or [Vault](http://127.0.0.1:4520/#vault). **Reset demo** restores the fixtures and clears all three local workflows.
 
-```bash
-# Deterministic CLI seed / reset
-PRIMER_WORKBENCH_DB=/tmp/primer-demo.sqlite npm run seed
-PRIMER_WORKBENCH_DB=/tmp/primer-demo.sqlite npm run reset
+The React client and Express API share port 4520. The two processor simulators use ports 4521 and 4522. The authentication simulator uses port 4523. The server binds to loopback by default. To use a temporary database, run `PRIMER_WORKBENCH_DB="$(mktemp -d)/workbench.sqlite" npm start` on macOS or Linux.
 
-# Verification commands
+## What to try
+
+### Checkout
+
+Start a €149 checkout, add two seats, then send the original approval. The new total is €229. The original callback fails because the signed challenge binds the merchant, checkout, cart revision, amount, currency and expiry. Confirm the new amount and complete the payment. Replay the approval or retry the same agent request to verify that only one charge and one order exist.
+
+The active charge count comes from the processor ledger. Orders come from SQLite. The two mock adapters expose different response formats for the same checkout. Expand the technical details to compare them.
+
+### Workflows
+
+Approve the draft, edit it and attempt to launch it. The server requires fresh approval because the revision and patch hash changed. Approve again, launch and run the pilot. The release uses the approved rules and thresholds even if the draft changes later.
+
+The historical review compares routing decisions on 60 inputs with separately observed outcomes. There is no historical estimate for German Sparkasse debit cards on the proposed processor. The pilot uses a fixed sample deliberately weighted toward the new route to exercise the thresholds. The sample proportions differ from the configured allocation.
+
+The pilot approves 22 of 24 attempts versus 14 of 17 in the control. Only four of six Sparkasse payments succeed. The 85% group minimum pauses the rollout and sends new payments to the baseline. The earlier authorization keeps its original route. A separate overall floor applies at the end of the pilot wave. Manual probes are excluded from the sample.
+
+### Vault
+
+The simulation starts on December 10, 2026. Each dot represents one subscription. Select it to inspect the route, renewal date, missing references and charge history.
+
+Of 50 subscriptions, 49 have imported credentials and 36 are ready for the new route. Eight can renew through the previous processor while they await network references. Five need review and one awaits import. The amounts shown for upcoming fallback renewals are grouped by currency.
+
+Move eligible subscriptions, run the first wave, import corrections and move the eight newly eligible subscriptions. Run all renewals twice. There should be 14 successful renewals across both processor ledgers and five held for review. SQLite reservations pin each renewal to a processor and prevent a retry from charging through a different route.
+
+## Verification
+
+```sh
 npm run typecheck
-npm test
 npm run build
+npm test
 npm run test:e2e
 ```
 
----
+The integration suite covers concurrent callbacks, restart recovery, approval changes and replayed requests. Playwright uses temporary databases and loopback ports 4540–4543. It checks the three workflows, responsive layouts, keyboard navigation and reset. Set `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to a local Chromium binary or install a browser with `npx playwright install chromium`. Screenshots are written to `test-results/screenshots`.
 
-## Public Primer References
+## Product references
 
-- Primer Next Chapter (Companion & Autopilot): https://primer.io/blog/building-the-next-chapter-of-primer
-- Standalone Primer Vault: https://primer.io/blog/primer-vault-standalone
-- Primer Token Migration Guide: https://primer.io/docs/changelogs/migration-guides/token-migration
-- Network Tokenization & Processor Requirements: https://primer.io/docs/payment-services/network-tokenization
-- Primer Workflows & Testing Overview: https://www.primer.io/docs/testing/overview
-- Primer Finance Suite & Unified Settlement Report: https://primer.io/docs/reconciliation/unified-settlement-report
-
----
-
-## Local Screenshots
-
-- [`docs/screenshots/01-workflow-rollout-pause.png`](docs/screenshots/01-workflow-rollout-pause.png) — Workflow Release Review showing automatic pause on protected cohort breach (`4/6 < 85%`) despite positive headline (`91.7%`)
-- [`docs/screenshots/02-vault-blocked-renewals.png`](docs/screenshots/02-vault-blocked-renewals.png) — Vault Cutover Readiness showing `98% (49/50)` Imported vs `36/50` Ready and `8` blocked tomorrow renewals
-- [`docs/screenshots/03-agentic-fresh-confirmation.png`](docs/screenshots/03-agentic-fresh-confirmation.png) — Agentic Checkout Handoff holding the updated cart (`rev 2 €229.00`) in `AWAITING_FRESH_CONFIRMATION` with `0` orders after stale `rev 1` callback arrives
+[Primer Workflows](https://primer.io/platform/workflows) · [Primer Vault](https://primer.io/blog/primer-vault-standalone) · [Agentic commerce](https://primer.io/blog/agentic-commerce)

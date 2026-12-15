@@ -1,88 +1,87 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { resetAllDemo } from "./api";
 import { AgenticCheckoutView } from "./components/AgenticCheckoutView";
 import { VaultCutoverView } from "./components/VaultCutoverView";
 import { WorkflowReviewView } from "./components/WorkflowReviewView";
 
-type TabId = "workflow" | "vault" | "agentic";
+const screens = [
+  { id: "agentic", hash: "#checkout", title: "Checkout", View: AgenticCheckoutView },
+  { id: "workflow", hash: "#workflows", title: "Workflows", View: WorkflowReviewView },
+  { id: "vault", hash: "#vault", title: "Vault", View: VaultCutoverView }
+] as const;
+
+function currentScreen() {
+  return screens.find(({ hash }) => hash === location.hash) ?? screens[1];
+}
 
 export const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<TabId>("workflow");
+  const [{ View, id }, setScreen] = useState(currentScreen);
   const [resetEpoch, setResetEpoch] = useState(0);
   const [resetting, setResetting] = useState(false);
+  const [error, setError] = useState("");
 
-  const handleReset = async () => {
+  useEffect(() => {
+    const sync = () => {
+      setScreen(currentScreen());
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
+
+  async function handleReset() {
     setResetting(true);
+    setError("");
     try {
       await resetAllDemo();
       setResetEpoch((n) => n + 1);
+      window.scrollTo(0, 0);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Reset failed. Try again.");
     } finally {
       setResetting(false);
     }
-  };
+  }
 
   return (
     <>
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand-group">
-            <div className="brand-mark" aria-hidden="true">
-              PW
+            <svg width="38" height="36" viewBox="0 0 38 36" aria-hidden="true">
+              {[10, 21, 32, 18, 28, 14, 7].map((height, i) => (
+                <rect key={i} x={i * 5.5} y={18 - height / 2} width="3.6" height={height}
+                  rx="1.8" fill="var(--accent-orange)" />
+              ))}
+            </svg>
+            <div>
+              <h1 className="brand-title">Nordic Cloud Audio</h1>
+              <span className="proto-pill" data-testid="prototype-disclosure">
+                Independent prototype · simulated payments
+              </span>
             </div>
-            <h1 className="brand-title">Nordic Cloud Audio</h1>
-            <span className="proto-pill" data-testid="prototype-disclosure">
-              Independent prototype · simulated payments
-            </span>
           </div>
-
-          <nav className="tab-nav" aria-label="Workbench screens">
-            <button
-              type="button"
-              data-testid="tab-workflow"
-              aria-current={activeTab === "workflow" ? "page" : undefined}
-              className={`tab-btn ${activeTab === "workflow" ? "active" : ""}`}
-              onClick={() => setActiveTab("workflow")}
-            >
-              Workflow Release Review
-            </button>
-            <button
-              type="button"
-              data-testid="tab-vault"
-              aria-current={activeTab === "vault" ? "page" : undefined}
-              className={`tab-btn ${activeTab === "vault" ? "active" : ""}`}
-              onClick={() => setActiveTab("vault")}
-            >
-              Vault Cutover Readiness
-            </button>
-            <button
-              type="button"
-              data-testid="tab-agentic"
-              aria-current={activeTab === "agentic" ? "page" : undefined}
-              className={`tab-btn ${activeTab === "agentic" ? "active" : ""}`}
-              onClick={() => setActiveTab("agentic")}
-            >
-              Agentic Checkout Handoff
-            </button>
+          <nav className="tab-nav" aria-label="Payment tools">
+            {screens.map(screen => (
+              <a key={screen.id} href={screen.hash} data-testid={`tab-${screen.id}`}
+                aria-current={screen.id === id ? "page" : undefined} className="tab-btn">
+                {screen.title}
+              </a>
+            ))}
           </nav>
-
-          <div>
-            <button
-              type="button"
-              className="btn btn-sm"
-              data-testid="reset-demo-btn"
-              disabled={resetting}
-              onClick={() => void handleReset()}
-            >
-              {resetting ? "Resetting..." : "Reset Demo"}
-            </button>
-          </div>
+          <button type="button" className="reset-button" data-testid="reset-demo-btn"
+            disabled={resetting} onClick={() => void handleReset()}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              strokeWidth="1.8" aria-hidden="true">
+              <path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/>
+            </svg>
+            {resetting ? "Resetting…" : "Reset demo"}
+          </button>
         </div>
       </header>
-
-      <main className="app-shell">
-        {activeTab === "workflow" && <WorkflowReviewView resetEpoch={resetEpoch} />}
-        {activeTab === "vault" && <VaultCutoverView resetEpoch={resetEpoch} />}
-        {activeTab === "agentic" && <AgenticCheckoutView resetEpoch={resetEpoch} />}
+      <main className="app-shell" aria-busy={resetting}>
+        {error && <div role="alert">{error}</div>}
+        <View key={resetEpoch} resetEpoch={resetEpoch} />
       </main>
     </>
   );

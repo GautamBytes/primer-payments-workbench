@@ -53,22 +53,13 @@ async function fetchProcessorCharges(
   url: string,
   flowType?: string
 ): Promise<SimulatorChargeRecord[]> {
-  try {
-    const target = flowType
-      ? `${url}/charges?flowType=${encodeURIComponent(flowType)}`
-      : `${url}/charges`;
-    const res = await fetch(target);
-    if (!res.ok) return [];
-    const data = (await res.json()) as { charges?: SimulatorChargeRecord[] };
-    return Array.isArray(data.charges) ? data.charges : [];
-  } catch {
-    return [];
-  }
-}
-
-async function fetchProcessorChargeCount(url: string, flowType?: string): Promise<number> {
-  const charges = await fetchProcessorCharges(url, flowType);
-  return charges.filter((c) => c.approved).length;
+  const target = new URL("/charges", url);
+  if (flowType) target.searchParams.set("flowType", flowType);
+  const res = await fetch(target.toString());
+  if (!res.ok) throw new Error("Processor ledger unavailable");
+  const data = (await res.json()) as { charges?: SimulatorChargeRecord[] };
+  if (!Array.isArray(data.charges)) throw new Error("Invalid processor ledger");
+  return data.charges;
 }
 
 async function lookupProcessorChargeByIdempotency(
@@ -222,7 +213,13 @@ export function createApp(
     const body = (req.body ?? {}) as {
       pilotPercent?: number;
       protectedCohortMinAuthRate?: number;
+      overallMinAuthRate?: number;
     };
+    const floor = body.overallMinAuthRate;
+    if (floor !== undefined && (!Number.isFinite(floor) || floor < 0 || floor > 1)) {
+      res.status(400).json({ error: "Overall authorization floor must be between 0 and 1." });
+      return;
+    }
     const updatedDraft = store.editWorkflowDraft(body);
     res.json({
       draft: updatedDraft,
@@ -243,8 +240,7 @@ export function createApp(
 
     const { rolloutId, snapshot } = launched;
 
-    // Seed one already-started in-flight payment attached to the frozen rollout snapshot
-    // (proves in-flight payments remain pinned to their original version even after pause!)
+    // This reference authorization belongs to the original route and is outside the pilot sample.
     const inFlightId = `pay_inflight_${rolloutId}`;
     const inFlightProcessor = evaluateRoutingRules(snapshot.rules, "FR_BNP_VISA", "EUR");
     const inFlightResp = await callProcessorAuthorize(simulators, inFlightProcessor, {
@@ -371,6 +367,23 @@ export function createApp(
       }
     }
 
+    // Only compare the aggregate after the whole wave. Early rows come from one issuer.
+    const wave = store.getLatestRollout();
+    if (wave?.rolloutId === rollout.rolloutId && wave.status === "RUNNING" &&
+        wave.pilotTotal > 0 && wave.pilotApproved / wave.pilotTotal < policy.overallMinAuthRate) {
+      store.pauseRolloutForBreach(wave.rolloutId, {
+        cohort: "OVERALL",
+        cohortLabel: "Overall pilot",
+        numerator: wave.pilotApproved,
+        denominator: wave.pilotTotal,
+        observedRate: wave.pilotApproved / wave.pilotTotal,
+        threshold: policy.overallMinAuthRate,
+        minSample: wave.pilotTotal,
+        routingVersion: snapshot.workflowVersionId,
+        pausedAt: new Date().toISOString()
+      });
+    }
+
     res.json({
       workflow: store.getWorkflowReviewPayload()
     });
@@ -413,7 +426,7 @@ export function createApp(
         cohort,
         amountMinor: 2400,
         currency,
-        assignmentGroup: usePilot ? "PILOT" : "BASELINE_FALLBACK",
+        assignmentGroup: usePilot ? "PROBE" : "BASELINE_FALLBACK",
         routingVersion,
         processorId,
         approved: Boolean(authResp.data.approved),
@@ -1162,13 +1175,17 @@ async function buildAgenticPayload(
     checkouts[0] ??
     null;
 
-  const pspBChargeCount = await fetchProcessorChargeCount(simulators.pspBUrl, "AGENTIC_CHECKOUT");
+  const approved = (await fetchProcessorCharges(simulators.pspBUrl, "AGENTIC_CHECKOUT"))
+    .filter((charge) => charge.approved);
 
   return {
     checkouts,
     activeCheckout,
     totalOrdersCount: store.countAgenticOrders(),
-    pspBChargeCount,
+    pspBChargeCount: approved.length,
+    activeCheckoutChargeCount: approved.filter(
+      (charge) => charge.referenceId === activeCheckout?.checkoutId
+    ).length,
     adapterViews: {
       alpha: activeCheckout ? formatAlphaResponse(activeCheckout) : null,
       beta: activeCheckout ? formatBetaResponse(activeCheckout) : null
